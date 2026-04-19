@@ -37,6 +37,18 @@ class OnlineFestivalInstance {
       return null;
     }
   }
+
+  OnlineFestivalInstance copyWith({
+    DateTime? localDay,
+    String? title,
+    String? subtitle,
+  }) {
+    return OnlineFestivalInstance(
+      localDay: localDay ?? this.localDay,
+      title: title ?? this.title,
+      subtitle: subtitle ?? this.subtitle,
+    );
+  }
 }
 
 class OnlineFestivalCalendarData {
@@ -44,6 +56,69 @@ class OnlineFestivalCalendarData {
   final List<OnlineFestivalInstance> events;
 
   const OnlineFestivalCalendarData({required this.calendarName, required this.events});
+}
+
+/// A user-managed, read-only link to an online calendar (ICS).
+class OnlineCalendarLink {
+  final String id;
+  final String name;
+  final String url;
+  final bool enabled;
+  final int createdAtMs;
+
+  const OnlineCalendarLink({
+    required this.id,
+    required this.name,
+    required this.url,
+    required this.enabled,
+    required this.createdAtMs,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'url': url,
+        'enabled': enabled,
+        'createdAtMs': createdAtMs,
+      };
+
+  static OnlineCalendarLink? fromJson(Map<String, dynamic> json) {
+    try {
+      final id = (json['id'] as String?)?.trim() ?? '';
+      final name = (json['name'] as String?)?.trim() ?? '';
+      final url = (json['url'] as String?)?.trim() ?? '';
+      final enabled = (json['enabled'] as bool?) ?? false;
+      final createdAtMs = (json['createdAtMs'] as int?) ?? 0;
+      if (id.isEmpty || name.isEmpty || url.isEmpty) return null;
+      final uri = Uri.tryParse(url);
+      if (uri == null || (!uri.isScheme('http') && !uri.isScheme('https'))) return null;
+      return OnlineCalendarLink(
+        id: id,
+        name: name,
+        url: url,
+        enabled: enabled,
+        createdAtMs: createdAtMs,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  OnlineCalendarLink copyWith({
+    String? id,
+    String? name,
+    String? url,
+    bool? enabled,
+    int? createdAtMs,
+  }) {
+    return OnlineCalendarLink(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      url: url ?? this.url,
+      enabled: enabled ?? this.enabled,
+      createdAtMs: createdAtMs ?? this.createdAtMs,
+    );
+  }
 }
 
 /// Subscribes to a user-provided iCal (ICS) URL (read-only) and caches parsed results.
@@ -67,6 +142,11 @@ class OnlineFestivalCalendarService {
   static const String defaultIndiaHolidaysIcsUrl =
       'https://calendar.google.com/calendar/ical/en-gb.indian%23holiday%40group.v.calendar.google.com/public/basic.ics';
 
+  // Multi-calendar storage.
+  static const _prefsLinksKey = 'online_calendar_links_v1';
+  static const _prefsLinksMigratedKey = 'online_calendar_links_migrated_v1';
+  static const _prefsLinksDefaultAppliedKey = 'online_calendar_links_default_applied_v1';
+
   static const _prefsUrlKey = 'online_festival_ics_url';
   static const _prefsEnabledKey = 'online_festival_ics_enabled';
   static const _prefsDefaultAppliedKey = 'online_festival_ics_default_applied_v1';
@@ -76,6 +156,184 @@ class OnlineFestivalCalendarService {
   static const _cacheVersion = 'v2';
 
   final _memCache = <String, OnlineFestivalCalendarData>{};
+
+  /// Clears cached calendar downloads.
+  ///
+  /// This does not remove user-configured calendar links; it only removes the
+  /// per-year cached ICS parse results.
+  Future<int> clearCache() async {
+    _memCache.clear();
+
+    final prefs = await SharedPreferences.getInstance();
+    final keys = prefs.getKeys().where((k) => k.startsWith('online_festival_ics_')).toList(growable: false);
+    for (final k in keys) {
+      await prefs.remove(k);
+    }
+    return keys.length;
+  }
+
+  Future<List<OnlineFestivalInstance>> forYearForEnabledLinks({required int year}) async {
+    await migrateLegacySingleLinkIfNeeded();
+    final links = await getLinks();
+    final enabled = links.where((l) => l.enabled).toList();
+    if (enabled.isEmpty) return const <OnlineFestivalInstance>[];
+
+    final results = await Future.wait(
+      enabled.map((l) => forYear(year: year, icsUrl: l.url)),
+    );
+
+    final out = <OnlineFestivalInstance>[];
+    for (var i = 0; i < enabled.length; i++) {
+      final link = enabled[i];
+      final data = results[i];
+      for (final e in data.events) {
+        out.add(e.copyWith(subtitle: 'Online • ${link.name}'));
+      }
+    }
+
+    return out;
+  }
+
+  Future<List<OnlineFestivalInstance>> refreshYearForEnabledLinks({required int year}) async {
+    await migrateLegacySingleLinkIfNeeded();
+    final links = await getLinks();
+    final enabled = links.where((l) => l.enabled).toList();
+    if (enabled.isEmpty) return const <OnlineFestivalInstance>[];
+
+    final results = await Future.wait(
+      enabled.map((l) => refreshYear(year: year, icsUrl: l.url)),
+    );
+
+    final out = <OnlineFestivalInstance>[];
+    for (var i = 0; i < enabled.length; i++) {
+      final link = enabled[i];
+      final data = results[i];
+      for (final e in data.events) {
+        out.add(e.copyWith(subtitle: 'Online • ${link.name}'));
+      }
+    }
+
+    return out;
+  }
+
+  Future<List<OnlineCalendarLink>> getLinks() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_prefsLinksKey);
+    if (raw == null || raw.trim().isEmpty) return const <OnlineCalendarLink>[];
+
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const <OnlineCalendarLink>[];
+      final out = <OnlineCalendarLink>[];
+      for (final e in decoded) {
+        if (e is Map<String, dynamic>) {
+          final link = OnlineCalendarLink.fromJson(e);
+          if (link != null) out.add(link);
+        } else if (e is Map) {
+          final link = OnlineCalendarLink.fromJson(Map<String, dynamic>.from(e));
+          if (link != null) out.add(link);
+        }
+      }
+      // Stable sort (oldest first) so UI is consistent.
+      out.sort((a, b) => a.createdAtMs.compareTo(b.createdAtMs));
+      return out;
+    } catch (_) {
+      return const <OnlineCalendarLink>[];
+    }
+  }
+
+  Future<void> _setLinks(List<OnlineCalendarLink> links) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _prefsLinksKey,
+      jsonEncode(links.map((e) => e.toJson()).toList()),
+    );
+  }
+
+  String _newLinkId(String url) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    return 'cal_${now}_${_stableKey(url)}';
+  }
+
+  Future<OnlineCalendarLink> addLink({
+    required String name,
+    required String url,
+    bool enabled = true,
+  }) async {
+    final trimmedName = name.trim();
+    final trimmedUrl = url.trim();
+    final link = OnlineCalendarLink(
+      id: _newLinkId(trimmedUrl),
+      name: trimmedName.isEmpty ? 'Online calendar' : trimmedName,
+      url: trimmedUrl,
+      enabled: enabled,
+      createdAtMs: DateTime.now().millisecondsSinceEpoch,
+    );
+
+    final existing = await getLinks();
+    await _setLinks([...existing, link]);
+    return link;
+  }
+
+  Future<void> upsertLink(OnlineCalendarLink link) async {
+    final links = await getLinks();
+    final idx = links.indexWhere((e) => e.id == link.id);
+    if (idx < 0) {
+      await _setLinks([...links, link]);
+      return;
+    }
+    final updated = List<OnlineCalendarLink>.from(links);
+    updated[idx] = link;
+    await _setLinks(updated);
+  }
+
+  Future<void> deleteLink(String id) async {
+    final links = await getLinks();
+    final updated = links.where((e) => e.id != id).toList();
+    if (updated.length == links.length) return;
+    await _setLinks(updated);
+  }
+
+  Future<void> setLinkEnabled(String id, bool enabled) async {
+    final links = await getLinks();
+    final idx = links.indexWhere((e) => e.id == id);
+    if (idx < 0) return;
+    final updated = List<OnlineCalendarLink>.from(links);
+    updated[idx] = updated[idx].copyWith(enabled: enabled);
+    await _setLinks(updated);
+
+    // Keep legacy enabled flag roughly aligned (best-effort).
+    if (idx == 0) {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_prefsEnabledKey, enabled);
+    }
+  }
+
+  Future<void> migrateLegacySingleLinkIfNeeded() async {
+    final prefs = await SharedPreferences.getInstance();
+    final migrated = prefs.getBool(_prefsLinksMigratedKey) ?? false;
+    if (migrated) return;
+
+    final links = await getLinks();
+    if (links.isNotEmpty) {
+      await prefs.setBool(_prefsLinksMigratedKey, true);
+      return;
+    }
+
+    final legacyUrl = (prefs.getString(_prefsUrlKey) ?? '').trim();
+    if (legacyUrl.isEmpty) {
+      await prefs.setBool(_prefsLinksMigratedKey, true);
+      return;
+    }
+
+    final legacyEnabled = prefs.getBool(_prefsEnabledKey) ?? false;
+    final uri = Uri.tryParse(legacyUrl);
+    final host = uri?.host.trim();
+    final name = (host == null || host.isEmpty) ? 'Online calendar' : host;
+
+    await addLink(name: name, url: legacyUrl, enabled: legacyEnabled);
+    await prefs.setBool(_prefsLinksMigratedKey, true);
+  }
 
   bool _isTestMode() {
     // Flutter sets this compile-time environment constant for `flutter test`.
@@ -94,17 +352,27 @@ class OnlineFestivalCalendarService {
   /// Apply the built-in default calendar once (for fresh installs), without
   /// overwriting user choices.
   Future<void> ensureDefaultIndiaHolidaysLinked() async {
-    final prefs = await SharedPreferences.getInstance();
-    final alreadyApplied = prefs.getBool(_prefsDefaultAppliedKey) ?? false;
-    if (alreadyApplied) return;
+    // If the app was upgraded from the legacy single-link mode, migrate first.
+    await migrateLegacySingleLinkIfNeeded();
 
-    final existingUrl = (prefs.getString(_prefsUrlKey) ?? '').trim();
-    if (existingUrl.isNotEmpty) {
+    // Prefer the new multi-calendar default (and keep the legacy flag intact).
+    final prefs = await SharedPreferences.getInstance();
+    final alreadyAppliedMulti = prefs.getBool(_prefsLinksDefaultAppliedKey) ?? false;
+    if (alreadyAppliedMulti) return;
+
+    final existingLinks = await getLinks();
+    if (existingLinks.isNotEmpty) {
+      await prefs.setBool(_prefsLinksDefaultAppliedKey, true);
+      // Legacy: consider default "applied" too.
       await prefs.setBool(_prefsDefaultAppliedKey, true);
       return;
     }
 
     // Only set defaults when user hasn't configured anything yet.
+    await addLink(name: 'India Holidays', url: defaultIndiaHolidaysIcsUrl, enabled: true);
+    await prefs.setBool(_prefsLinksDefaultAppliedKey, true);
+
+    // Also populate legacy keys for backwards compatibility.
     await prefs.setString(_prefsUrlKey, defaultIndiaHolidaysIcsUrl);
     await prefs.setBool(_prefsEnabledKey, true);
     await prefs.setBool(_prefsDefaultAppliedKey, true);

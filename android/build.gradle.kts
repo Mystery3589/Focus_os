@@ -47,8 +47,26 @@ val newBuildDir: Directory =
 rootProject.layout.buildDirectory.value(newBuildDir)
 
 subprojects {
-    val newSubprojectBuildDir: Directory = newBuildDir.dir(project.name)
-    project.layout.buildDirectory.value(newSubprojectBuildDir)
+    // On Windows, Android Gradle Plugin host-test tasks (e.g. GenerateTestConfig)
+    // may attempt to compute relative paths between the module buildDir and the
+    // module sources. If a plugin module lives in PUB_CACHE on a different drive
+    // than this repo (common: repo on D:, pub cache on C:), Kotlin's
+    // `toRelativeString()` throws "different roots" and Gradle fails during
+    // configuration.
+    //
+    // To avoid this, keep local modules building under the repo's build/ folder,
+    // but build Pub-cache modules inside their own directory (same drive as
+    // their sources).
+    val repoBuildRoot = newBuildDir.asFile.toPath().root?.toString()
+    val moduleRoot = project.projectDir.toPath().root?.toString()
+    val useInModuleBuildDir = repoBuildRoot != null && moduleRoot != null && repoBuildRoot != moduleRoot
+
+    if (useInModuleBuildDir) {
+        project.layout.buildDirectory.value(project.layout.projectDirectory.dir("build"))
+    } else {
+        val newSubprojectBuildDir: Directory = newBuildDir.dir(project.name)
+        project.layout.buildDirectory.value(newSubprojectBuildDir)
+    }
 }
 subprojects {
     project.evaluationDependsOn(":app")

@@ -1,17 +1,30 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:focus_flutter/shared/services/local_backup_service.dart';
+import 'package:focus_flutter/shared/services/device_identity_service.dart';
+import 'package:focus_flutter/shared/services/backup_metadata_service.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
+
+    PackageInfo.setMockInitialValues(
+      appName: 'Focus',
+      packageName: 'focus_flutter',
+      version: '9.9.9',
+      buildNumber: '1',
+      buildSignature: 'test',
+    );
   });
 
   test('save/list/get restore points works', () async {
     final s = LocalBackupService.instance;
+
+    await DeviceIdentityService.instance.setLabel('Unit Test Device');
 
     final a = await s.saveRestorePoint(json: '{"v":1}', reason: 'test_a');
     final b = await s.saveRestorePoint(json: '{"v":2}', reason: 'test_b');
@@ -22,6 +35,12 @@ void main() {
     // Newest first.
     expect(list.first.id, b.id);
     expect(list.last.id, a.id);
+
+    // Metadata should be present (best-effort).
+    expect(list.first.schemaVersion, BackupMetadata.currentSchemaVersion);
+    expect(list.first.appVersionFull, '9.9.9+1');
+    expect(list.first.deviceLabel, 'Unit Test Device');
+    expect(list.first.deviceId, isNotEmpty);
 
     final aJson = await s.getSnapshotJson(a.id);
     final bJson = await s.getSnapshotJson(b.id);

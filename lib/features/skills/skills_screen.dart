@@ -10,18 +10,39 @@ import '../../shared/models/quest.dart';
 import '../../shared/models/skill.dart';
 import '../../shared/widgets/cyber_card.dart';
 import '../../shared/widgets/mission_dialog.dart';
+import '../../shared/widgets/mission_list_tile.dart';
+import '../../shared/widgets/skill_card.dart';
+import '../../shared/widgets/cyber_icon_button.dart';
 import '../../shared/providers/user_provider.dart';
 import '../../shared/services/local_backup_service.dart';
+import '../../shared/services/mission_rollup_service.dart';
+import '../../shared/services/skill_insights_service.dart';
 import '../../shared/widgets/page_entrance.dart';
 import '../../shared/widgets/ai_inbox_bell_action.dart';
 
 class SkillsScreen extends ConsumerWidget {
   const SkillsScreen({super.key});
 
+  static const int _weekWindowDays = 7;
+  static const int _insightsWindowDays = 28;
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final userStats = ref.watch(userProvider);
     final focusState = userStats.focus;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final minutesBySkillId = _minutesBySkillLastNDays(
+      nowMs: nowMs,
+      days: _weekWindowDays,
+      history: userStats.focus.history,
+      quests: userStats.quests,
+    );
+
+    final bestWindowBySkillId = SkillInsightsService.bestWindowBySkillId(
+      history: userStats.focus.history.cast(),
+      quests: userStats.quests,
+      windowDays: _insightsWindowDays,
+    );
 
     return Scaffold(
       appBar: AppBar(
@@ -44,11 +65,11 @@ class SkillsScreen extends ConsumerWidget {
         child: userStats.skills.isEmpty
             ? Center(
                 child: Padding(
-                  padding: const EdgeInsets.all(16.0),
+                  padding: AppTheme.cardPaddingStandard,
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 520),
                     child: CyberCard(
-                      padding: const EdgeInsets.all(18),
+                      padding: AppTheme.cardPaddingStandard,
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
@@ -84,10 +105,21 @@ class SkillsScreen extends ConsumerWidget {
                 ),
               )
             : ListView.builder(
-                padding: const EdgeInsets.all(16),
-                itemCount: userStats.skills.length,
+              padding: AppTheme.cardPaddingStandard,
+                itemCount: userStats.skills.length + 1,
                 itemBuilder: (context, index) {
-                final skill = userStats.skills[index];
+                if (index == 0) {
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 16.0),
+                    child: _WeeklySkillTargetsPanel(
+                      skills: userStats.skills,
+                      minutesBySkillId: minutesBySkillId,
+                      onEdit: (skill) => _showEditWeeklyTargetDialog(context, ref, skill),
+                    ),
+                  );
+                }
+
+                final skill = userStats.skills[index - 1];
                 final linkedQuests = userStats.quests
                     .where((q) => q.skillId == skill.id)
                     .toList()
@@ -101,247 +133,227 @@ class SkillsScreen extends ConsumerWidget {
 
                 final completedCount = linkedQuests.where((m) => m.completed).length;
                 final totalCount = linkedQuests.length;
-                final progress = totalCount == 0 ? 0 : (completedCount / totalCount * 100).floor();
                 final progressValue = totalCount == 0 ? 0.0 : (completedCount / totalCount).clamp(0.0, 1.0);
 
                 final skillXpToNext = skill.expToNextLevel;
                 final skillXpProgress = skillXpToNext <= 0 ? 0.0 : (skill.exp / skillXpToNext).clamp(0.0, 1.0);
 
+                final missionTiles = linkedQuests.map((quest) {
+                  String? status;
+                  try {
+                    status = focusState.openSessions
+                        .firstWhere((s) => s.questId == quest.id && s.status != 'abandoned')
+                        .status;
+                  } catch (_) {}
+
+                  final isRunning = status == 'running';
+                  final isPaused = status == 'paused';
+
+                  String? label;
+                  Color? color;
+                  if (isRunning) {
+                    label = 'RUNNING';
+                    color = Colors.greenAccent;
+                  } else if (isPaused) {
+                    label = 'PAUSED';
+                    color = Colors.amberAccent;
+                  }
+
+                  final canComplete = !quest.completed && !(isRunning || isPaused);
+
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 10.0),
+                    child: MissionListTile(
+                      title: quest.title,
+                      completed: quest.completed,
+                      difficulty: quest.difficulty,
+                      statusLabel: label,
+                      statusColor: color,
+                      showCheckbox: true,
+                      checkboxEnabled: canComplete,
+                      onChecked: canComplete ? (_) => ref.read(userProvider.notifier).completeQuest(quest.id) : null,
+                      onEdit: () => showMissionDialog(context, ref, quest: quest),
+                      onDelete: () => _showDeleteQuestDialog(context, ref, quest.id),
+                      onTap: () => context.go('/quests'),
+                    ),
+                  );
+                }).toList(growable: false);
+
                 return Padding(
                   padding: const EdgeInsets.only(bottom: 16.0),
-                  child: CyberCard(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    children: [
-                                      const Icon(LucideIcons.target, size: 18, color: AppTheme.primary),
-                                      const SizedBox(width: 8),
-                                      Expanded(
-                                        child: Text(
-                                          skill.title,
-                                          style: const TextStyle(color: AppTheme.primary, fontWeight: FontWeight.bold),
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  if ((skill.description ?? '').isNotEmpty) ...[
-                                    const SizedBox(height: 4),
-                                    Text(
-                                      skill.description!,
-                                      style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12),
-                                    ),
-                                  ],
-                                ],
-                              ),
-                            ),
-                            Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                  decoration: BoxDecoration(
-                                    color: AppTheme.background,
-                                    borderRadius: BorderRadius.circular(999),
-                                    border: Border.all(color: AppTheme.borderColor),
-                                  ),
-                                  child: Text(
-                                    'LV ${skill.level}',
-                                    style: const TextStyle(color: AppTheme.primary, fontWeight: FontWeight.w800, fontSize: 12),
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                  decoration: BoxDecoration(
-                                    color: AppTheme.background,
-                                    borderRadius: BorderRadius.circular(999),
-                                    border: Border.all(color: AppTheme.borderColor),
-                                  ),
-                                  child: Text(
-                                    '$progress%',
-                                    style: const TextStyle(color: AppTheme.primary, fontWeight: FontWeight.w700, fontSize: 12),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(width: 8),
-                            IconButton(
-                              icon: const Icon(LucideIcons.edit, size: 16, color: AppTheme.textSecondary),
-                              onPressed: () => _showEditSkillDialog(context, ref, skill),
-                              visualDensity: VisualDensity.compact,
-                            ),
-                            IconButton(
-                              icon: const Icon(LucideIcons.trash2, size: 16, color: AppTheme.textSecondary),
-                              onPressed: () => _showDeleteSkillDialog(context, ref, skill.id),
-                              visualDensity: VisualDensity.compact,
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 10),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: ClipRRect(
-                                borderRadius: BorderRadius.circular(999),
-                                child: LinearProgressIndicator(
-                                  value: progressValue,
-                                  minHeight: 8,
-                                  backgroundColor: AppTheme.background,
-                                  valueColor: const AlwaysStoppedAnimation<Color>(AppTheme.primary),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Text(
-                              '$completedCount/$totalCount',
-                              style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12, fontWeight: FontWeight.w600),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 8),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: ClipRRect(
-                                borderRadius: BorderRadius.circular(999),
-                                child: LinearProgressIndicator(
-                                  value: skillXpProgress,
-                                  minHeight: 8,
-                                  backgroundColor: AppTheme.background,
-                                  valueColor: AlwaysStoppedAnimation<Color>(AppTheme.primary.withOpacity(0.55)),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Text(
-                              '${skill.exp}/$skillXpToNext XP',
-                              style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12, fontWeight: FontWeight.w600),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        if (linkedQuests.isEmpty)
-                          const Text(
-                            'No missions yet. Add milestones to track progress.',
-                            style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
-                          )
-                        else
-                          ...linkedQuests.map(
-                            (quest) {
-                              String? status;
-                              try {
-                                status = focusState.openSessions
-                                    .firstWhere((s) => s.questId == quest.id && s.status != 'abandoned')
-                                    .status;
-                              } catch (_) {}
-                              final isRunning = status == 'running';
-                              final isPaused = status == 'paused';
-
-                              String? label;
-                              Color? color;
-                              if (isRunning) {
-                                label = 'RUNNING';
-                                color = Colors.greenAccent;
-                              } else if (isPaused) {
-                                label = 'PAUSED';
-                                color = Colors.amberAccent;
-                              }
-
-                              return Padding(
-                              padding: const EdgeInsets.only(bottom: 8.0),
-                              child: Row(
-                                children: [
-                                  Checkbox(
-                                    value: quest.completed,
-                                    onChanged: quest.completed
-                                        ? null
-                                        : (isRunning || isPaused)
-                                            ? null
-                                            : (_) => ref.read(userProvider.notifier).completeQuest(quest.id),
-                                    activeColor: AppTheme.primary,
-                                    checkColor: Colors.black,
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          quest.title,
-                                          style: TextStyle(
-                                            color: quest.completed ? AppTheme.textSecondary : AppTheme.textPrimary,
-                                            decoration: quest.completed ? TextDecoration.lineThrough : null,
-                                          ),
-                                        ),
-                                        if (label != null) ...[
-                                          const SizedBox(height: 4),
-                                          Container(
-                                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                                            decoration: BoxDecoration(
-                                              color: color!.withOpacity(0.12),
-                                              borderRadius: BorderRadius.circular(999),
-                                              border: Border.all(color: color.withOpacity(0.6)),
-                                            ),
-                                            child: Text(
-                                              label,
-                                              style: TextStyle(
-                                                color: color,
-                                                fontSize: 10,
-                                                fontWeight: FontWeight.w700,
-                                                letterSpacing: 0.6,
-                                              ),
-                                            ),
-                                          ),
-                                        ],
-                                      ],
-                                    ),
-                                  ),
-                                  IconButton(
-                                    icon: const Icon(LucideIcons.edit, size: 16, color: AppTheme.textSecondary),
-                                    onPressed: () => showMissionDialog(context, ref, quest: quest),
-                                    visualDensity: VisualDensity.compact,
-                                  ),
-                                  IconButton(
-                                    icon: const Icon(LucideIcons.trash2, size: 16, color: AppTheme.textSecondary),
-                                    onPressed: () => _showDeleteQuestDialog(context, ref, quest.id),
-                                    visualDensity: VisualDensity.compact,
-                                  ),
-                                ],
-                              ),
-                            );
-                            },
-                          ),
-                        const SizedBox(height: 12),
-                        Align(
-                          alignment: Alignment.centerRight,
-                          child: OutlinedButton.icon(
-                            onPressed: () => showMissionDialog(context, ref, presetSkillId: skill.id),
-                            icon: const Icon(LucideIcons.plus, size: 16),
-                            label: const Text('Add Mission'),
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: AppTheme.textSecondary,
-                              side: const BorderSide(color: AppTheme.borderColor),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
+                  child: SkillCard(
+                    skill: skill,
+                    completedMissions: completedCount,
+                    totalMissions: totalCount,
+                    missionProgress: progressValue,
+                    xpProgress: skillXpProgress,
+                    xpToNext: skillXpToNext,
+                    bestDayLabel: (() {
+                      final w = bestWindowBySkillId[skill.id] ?? SkillBestWindow.empty;
+                      if (w.bestWeekday == null) return '--';
+                      return SkillInsightsService.weekdayLabel(w.bestWeekday!);
+                    })(),
+                    bestTimeLabel: (() {
+                      final w = bestWindowBySkillId[skill.id] ?? SkillBestWindow.empty;
+                      if (w.bestHour == null) return '--';
+                      return SkillInsightsService.formatHourRange(w.bestHour!);
+                    })(),
+                    insightsWindowDays: _insightsWindowDays,
+                    missionTiles: missionTiles,
+                    onEdit: () => _showEditSkillDialog(context, ref, skill),
+                    onDelete: () => _showDeleteSkillDialog(context, ref, skill.id),
+                    onAddMission: () => showMissionDialog(context, ref, presetSkillId: skill.id),
                   ),
                 );
                 },
               ),
       ),
+    );
+  }
+
+  static Map<String, int> _minutesBySkillLastNDays({
+    required int nowMs,
+    required int days,
+    required List<dynamic> history,
+    required List<Quest> quests,
+  }) {
+    final startMs = nowMs - Duration(days: days).inMilliseconds;
+    final questsById = <String, Quest>{for (final q in quests) q.id: q};
+
+    final out = <String, int>{};
+    for (final log in history) {
+      // The log is a FocusSessionLogEntry (import-free to keep this file lighter).
+      final endedAt = (log as dynamic).endedAt as int;
+      final totalMs = (log as dynamic).totalMs as int;
+      if (totalMs <= 0) continue;
+      if (endedAt < startMs || endedAt > nowMs) continue;
+
+      final questId = (log as dynamic).questId as String;
+      final isCustom = MissionRollupService.isCustomLog(log);
+      if (isCustom) continue;
+
+      final rolledUpId = MissionRollupService.rolledUpMissionIdFor(
+        questId: questId,
+        questsById: questsById,
+      );
+      final q = questsById[rolledUpId] ?? questsById[questId];
+      final skillId = q?.skillId;
+      if (skillId == null || skillId.trim().isEmpty) continue;
+
+      final minutes = (totalMs / 60000).ceil();
+      out[skillId] = (out[skillId] ?? 0) + minutes;
+    }
+    return out;
+  }
+
+  Future<void> _showEditWeeklyTargetDialog(BuildContext context, WidgetRef ref, SkillGoal skill) async {
+    final controller = TextEditingController(
+      text: skill.weeklyTargetMinutes <= 0 ? '' : skill.weeklyTargetMinutes.toString(),
+    );
+    String? error;
+
+    int? parseMinutes(String s) {
+      final t = s.trim();
+      if (t.isEmpty) return 0; // empty = clear
+      final v = int.tryParse(t);
+      if (v == null) return null;
+      return v;
+    }
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setLocal) {
+            return AlertDialog(
+              backgroundColor: AppTheme.cardBg,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8),
+                side: BorderSide(color: AppTheme.borderColor),
+              ),
+              title: Text('Weekly target — ${skill.title}', style: const TextStyle(color: AppTheme.primary, fontWeight: FontWeight.bold)),
+              content: SizedBox(
+                width: 520,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Text(
+                      'Set a target number of focus minutes per week for this skill.\n\n'
+                      'Tip: Leave empty to disable the target.',
+                      style: TextStyle(color: AppTheme.textSecondary, fontSize: 12, height: 1.25),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: controller,
+                      keyboardType: TextInputType.number,
+                      style: const TextStyle(color: AppTheme.textPrimary),
+                      decoration: InputDecoration(
+                        labelText: 'Minutes per week',
+                        labelStyle: const TextStyle(color: AppTheme.textSecondary),
+                        errorText: error,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
+                      children: [
+                        for (final v in const [60, 120, 180, 300])
+                          OutlinedButton(
+                            onPressed: () => setLocal(() {
+                              controller.text = v.toString();
+                              error = null;
+                            }),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: AppTheme.textSecondary,
+                              side: const BorderSide(color: AppTheme.borderColor),
+                            ),
+                            child: Text('$v min'),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('Cancel', style: TextStyle(color: AppTheme.textSecondary)),
+                ),
+                OutlinedButton(
+                  onPressed: () {
+                    controller.text = '';
+                    setLocal(() => error = null);
+                  },
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppTheme.textSecondary,
+                    side: const BorderSide(color: AppTheme.borderColor),
+                  ),
+                  child: const Text('Clear'),
+                ),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(backgroundColor: AppTheme.primary, foregroundColor: Colors.black),
+                  onPressed: () {
+                    final parsed = parseMinutes(controller.text);
+                    if (parsed == null) {
+                      setLocal(() => error = 'Enter a whole number (e.g. 120)');
+                      return;
+                    }
+                    if (parsed < 0 || parsed > 7 * 24 * 60) {
+                      setLocal(() => error = 'Use a value between 0 and ${7 * 24 * 60}');
+                      return;
+                    }
+                    ref.read(userProvider.notifier).updateSkillGoal(skill.id, weeklyTargetMinutes: parsed);
+                    Navigator.pop(ctx);
+                  },
+                  child: const Text('Save'),
+                ),
+              ],
+            );
+          },
+        );
+      },
     );
   }
 
@@ -572,6 +584,129 @@ class SkillsScreen extends ConsumerWidget {
             },
             child: const Text('Delete'),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+class _WeeklySkillTargetsPanel extends StatelessWidget {
+  final List<SkillGoal> skills;
+  final Map<String, int> minutesBySkillId;
+  final void Function(SkillGoal skill) onEdit;
+
+  const _WeeklySkillTargetsPanel({
+    required this.skills,
+    required this.minutesBySkillId,
+    required this.onEdit,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final compact = Theme.of(context).extension<AppUiDensity>()?.compact ?? false;
+    final cardPadding = compact ? AppTheme.cardPaddingDense : AppTheme.cardPaddingStandard;
+
+    int totalTarget = 0;
+    int totalDone = 0;
+    int targetedSkills = 0;
+    for (final s in skills) {
+      final t = s.weeklyTargetMinutes;
+      if (t > 0) {
+        targetedSkills += 1;
+        totalTarget += t;
+        totalDone += minutesBySkillId[s.id] ?? 0;
+      }
+    }
+
+    final summary = targetedSkills == 0
+        ? 'No weekly targets set yet.'
+        : 'This week: $totalDone / $totalTarget min across $targetedSkills skill${targetedSkills == 1 ? '' : 's'}';
+
+    return CyberCard(
+      padding: cardPadding,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(LucideIcons.timer, size: 18, color: AppTheme.primary),
+              SizedBox(width: compact ? 8 : 10),
+              const Expanded(
+                child: Text(
+                  'Weekly targets',
+                  style: TextStyle(color: AppTheme.textPrimary, fontWeight: FontWeight.w900, fontSize: 16),
+                ),
+              ),
+              Text(
+                '${SkillsScreen._weekWindowDays}d',
+                style: const TextStyle(color: AppTheme.textSecondary, fontWeight: FontWeight.w700, fontSize: 12),
+              ),
+            ],
+          ),
+          SizedBox(height: compact ? 6 : 8),
+          Text(
+            summary,
+            style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12, height: 1.25),
+          ),
+          SizedBox(height: compact ? 10 : 12),
+          ...skills.map((s) {
+            final done = minutesBySkillId[s.id] ?? 0;
+            final target = s.weeklyTargetMinutes;
+            final value = target <= 0 ? 0.0 : (done / target).clamp(0.0, 1.0);
+            final doneLabel = '$done min';
+            final targetLabel = target <= 0 ? 'No target' : '$target min';
+            final hit = target > 0 && done >= target;
+
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          s.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(color: AppTheme.textPrimary, fontWeight: FontWeight.w800),
+                        ),
+                      ),
+                      if (hit) ...[
+                        const Icon(LucideIcons.checkCircle2, size: 16, color: Colors.greenAccent),
+                        const SizedBox(width: 6),
+                      ],
+                      Text(
+                        '$doneLabel • $targetLabel',
+                        style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12, fontWeight: FontWeight.w600),
+                      ),
+                      const SizedBox(width: 10),
+                      CyberIconButton.icon(
+                        iconData: LucideIcons.slidersHorizontal,
+                        tooltip: 'Edit weekly target',
+                        iconSize: 16,
+                        size: 34,
+                        padding: const EdgeInsets.all(7),
+                        onPressed: () => onEdit(s),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(999),
+                    child: LinearProgressIndicator(
+                      value: value,
+                      minHeight: 8,
+                      backgroundColor: AppTheme.background,
+                      valueColor: AlwaysStoppedAnimation<Color>(
+                        hit ? Colors.greenAccent : AppTheme.primary.withValues(alpha: 0.75),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          }),
         ],
       ),
     );

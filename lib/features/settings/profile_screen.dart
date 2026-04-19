@@ -63,9 +63,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
       ),
       body: PageEntrance(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.all(16),
+          padding: AppTheme.cardPaddingStandard,
           child: CyberCard(
-            padding: const EdgeInsets.all(16),
+            padding: AppTheme.cardPaddingStandard,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [

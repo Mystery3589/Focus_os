@@ -10,6 +10,9 @@ import '../providers/user_provider.dart';
 import '../services/local_backup_service.dart';
 import '../services/mission_description_ai_service.dart';
 
+import 'hairline_gradient_divider.dart';
+import 'premium_chip.dart';
+
 int _baseXpPerMinute(String difficulty) {
   switch (difficulty.toUpperCase()) {
     case 'S':
@@ -36,12 +39,19 @@ int _estimateXp(String difficulty, int expectedMinutes) {
 ///
 /// - If [quest] is provided, edits it.
 /// - If [presetSkillId] is provided and [quest] is null, the dialog preselects that skill.
+/// - If [presetDomain]/[presetTitle]/[presetDescription] are provided and [quest] is null,
+///   the dialog uses them as defaults (unless a parent mission provides a domain).
 Future<void> showMissionDialog(
   BuildContext context,
   WidgetRef ref, {
   Quest? quest,
   String? presetSkillId,
   String? parentQuestId,
+  String? presetDomain,
+  String? presetTitle,
+  String? presetDescription,
+  int? presetStartDateMs,
+  int? presetDueDateMs,
 }) async {
   final rootContext = context;
   final skills = ref.read(userProvider).skills;
@@ -56,13 +66,14 @@ Future<void> showMissionDialog(
     } catch (_) {}
   }
 
-  final titleController = TextEditingController(text: quest?.title ?? '');
-  final descController = TextEditingController(text: quest?.description ?? '');
+  final titleController = TextEditingController(text: quest?.title ?? (presetTitle ?? ''));
+  final descController = TextEditingController(text: quest?.description ?? (presetDescription ?? ''));
 
   String difficulty = quest?.difficulty ?? 'B';
   String priority = quest?.priority ?? 'B';
   String frequency = quest?.frequency ?? 'none';
   String? selectedSkillId = quest?.skillId ?? presetSkillId ?? parentQuest?.skillId;
+  String? selectedDomain = quest?.domain ?? parentQuest?.domain ?? presetDomain;
 
   bool useExpectedLength = quest?.expectedMinutes != null || !isEdit;
   int expectedValue = (quest?.expectedMinutes ?? 60);
@@ -73,8 +84,12 @@ Future<void> showMissionDialog(
   }
   final expectedController = TextEditingController(text: expectedValue.toString());
 
-  DateTime? startDate = quest?.startDateMs != null ? DateTime.fromMillisecondsSinceEpoch(quest!.startDateMs!) : null;
-  DateTime? dueDate = quest?.dueDateMs != null ? DateTime.fromMillisecondsSinceEpoch(quest!.dueDateMs!) : null;
+    DateTime? startDate = quest?.startDateMs != null
+      ? DateTime.fromMillisecondsSinceEpoch(quest!.startDateMs!)
+      : (presetStartDateMs != null ? DateTime.fromMillisecondsSinceEpoch(presetStartDateMs) : null);
+    DateTime? dueDate = quest?.dueDateMs != null
+      ? DateTime.fromMillisecondsSinceEpoch(quest!.dueDateMs!)
+      : (presetDueDateMs != null ? DateTime.fromMillisecondsSinceEpoch(presetDueDateMs) : null);
 
   final scrollController = ScrollController();
   bool showValidationErrors = false;
@@ -249,7 +264,7 @@ Future<void> showMissionDialog(
                         ],
                       ),
                     ),
-                    const Divider(height: 1, color: AppTheme.borderColor),
+                    const HairlineGradientDivider(),
 
                     // Body
                     Flexible(
@@ -288,7 +303,7 @@ Future<void> showMissionDialog(
                                   TextButton.icon(
                                     onPressed: isEnhancingDescription
                                         ? null
-                                        : () {
+                                        : () async {
                                             final t = titleController.text.trim();
                                             if (t.isEmpty) {
                                               setState(() => showValidationErrors = true);
@@ -296,16 +311,20 @@ Future<void> showMissionDialog(
                                             }
 
                                             setState(() => isEnhancingDescription = true);
-                                            final enhanced = MissionDescriptionAiService.enhance(
-                                              title: t,
-                                              description: descController.text,
-                                              expectedMinutes: useExpectedLength ? expectedMinutes : null,
-                                            );
-                                            descController.text = enhanced;
-                                            descController.selection = TextSelection.fromPosition(
-                                              TextPosition(offset: descController.text.length),
-                                            );
-                                            setState(() => isEnhancingDescription = false);
+                                            try {
+                                              final enhanced = await MissionDescriptionAiService.enhance(
+                                                title: t,
+                                                description: descController.text,
+                                                expectedMinutes: useExpectedLength ? expectedMinutes : null,
+                                              );
+                                              descController.text = enhanced;
+                                              descController.selection = TextSelection.fromPosition(
+                                                TextPosition(offset: descController.text.length),
+                                              );
+                                            } finally {
+                                              // Even if the dialog is closing, avoid leaving the button stuck.
+                                              setState(() => isEnhancingDescription = false);
+                                            }
                                           },
                                     icon: Icon(
                                       LucideIcons.sparkles,
@@ -404,6 +423,31 @@ Future<void> showMissionDialog(
                                 onChanged: (val) {
                                   if (val != null) setState(() => frequency = val);
                                 },
+                              ),
+
+                              const SizedBox(height: 14),
+
+                              sectionLabel('Category'),
+                              Wrap(
+                                spacing: 10,
+                                runSpacing: 10,
+                                children: [
+                                  PremiumChoiceChip(
+                                    selected: selectedDomain == 'body',
+                                    label: 'Body',
+                                    onSelected: (_) => setState(() => selectedDomain = 'body'),
+                                  ),
+                                  PremiumChoiceChip(
+                                    selected: selectedDomain == 'mind',
+                                    label: 'Mind',
+                                    onSelected: (_) => setState(() => selectedDomain = 'mind'),
+                                  ),
+                                  PremiumChoiceChip(
+                                    selected: selectedDomain == null,
+                                    label: 'Unassigned',
+                                    onSelected: (_) => setState(() => selectedDomain = null),
+                                  ),
+                                ],
                               ),
 
                               const SizedBox(height: 14),
@@ -630,8 +674,8 @@ Future<void> showMissionDialog(
                               const SizedBox(height: 12),
                               Text(
                                 useExpectedLength
-                                    ? 'XP is estimated from difficulty and expected time: $previewXp XP'
-                                    : 'XP is calculated from difficulty and actual time (no expected length).',
+                                    ? 'Reward is estimated from difficulty and expected time: $previewXp pts'
+                                    : 'Reward is calculated from difficulty and actual time (no expected length).',
                                 style: const TextStyle(color: AppTheme.textSecondary, fontSize: 11),
                               ),
                             ],
@@ -640,7 +684,7 @@ Future<void> showMissionDialog(
                       ),
                     ),
 
-                    const Divider(height: 1, color: AppTheme.borderColor),
+                    const HairlineGradientDivider(),
 
                     // Footer
                     Padding(
@@ -669,7 +713,7 @@ Future<void> showMissionDialog(
                                     ? (expectedUnit == 'hours' ? expectedValue * 60 : expectedValue)
                                     : null;
                                 final expReward = expectedMinutesSave == null ? 0 : _estimateXp(difficulty, expectedMinutesSave);
-                                final rewardText = expectedMinutesSave == null ? 'XP based on time' : '$expReward XP';
+                                final rewardText = expectedMinutesSave == null ? 'Reward based on time' : '$expReward pts';
 
                                 if (isEdit) {
                                   final wasLinkedToSkill = quest.skillId != null;
@@ -687,6 +731,7 @@ Future<void> showMissionDialog(
                                           reward: rewardText,
                                           expReward: expReward,
                                           priority: priority,
+                                          domain: selectedDomain,
                                           skillId: selectedSkillId,
                                           startDateMs: startDate?.millisecondsSinceEpoch,
                                           dueDateMs: dueDate?.millisecondsSinceEpoch,
@@ -702,8 +747,9 @@ Future<void> showMissionDialog(
                                     ));
 
                                     // Show after the dialog closes so it doesn't sit behind the modal barrier.
+                                    final messenger = ScaffoldMessenger.maybeOf(rootContext);
+                                    if (messenger == null) return;
                                     Future.delayed(Duration.zero, () {
-                                      final messenger = ScaffoldMessenger.of(rootContext);
                                       messenger.hideCurrentSnackBar();
                                       messenger.showSnackBar(
                                         SnackBar(
@@ -735,6 +781,7 @@ Future<void> showMissionDialog(
                                           expReward: expReward,
                                           statPointsReward: 0,
                                           expiry: '',
+                                          domain: selectedDomain,
                                           skillId: selectedSkillId,
                                           startDateMs: startDate?.millisecondsSinceEpoch,
                                           dueDateMs: dueDate?.millisecondsSinceEpoch,

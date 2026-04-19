@@ -1,6 +1,7 @@
 
 import 'dart:async';
 import 'dart:math' as math;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:file_picker/file_picker.dart';
@@ -18,9 +19,16 @@ import '../../shared/models/user_stats.dart';
 import '../../shared/widgets/page_container.dart';
 import '../../shared/widgets/page_entrance.dart';
 import '../../shared/widgets/ai_inbox_bell_action.dart';
+import '../../shared/widgets/app_toast.dart';
+import '../../shared/widgets/screen_header.dart';
 import '../../shared/services/white_noise_library_service.dart';
 import '../../shared/services/flip_clock_sound_service.dart';
+import '../../shared/services/mission_description_ai_service.dart';
 import '../../shared/providers/device_identity_provider.dart';
+import '../../shared/providers/active_focus_session_sync_provider.dart';
+import '../../shared/models/active_focus_session_sync.dart';
+import '../../shared/services/haptics_service.dart';
+import 'widgets/focus_ambient_background.dart';
 
 class FocusScreen extends ConsumerStatefulWidget {
   final String? initialMissionId;
@@ -41,7 +49,11 @@ class FocusScreen extends ConsumerStatefulWidget {
 class _FocusScreenState extends ConsumerState<FocusScreen> {
   Timer? _timer;
   int _now = DateTime.now().millisecondsSinceEpoch;
+  int _lastAutoBreakCheckAtMs = 0;
+  bool _breakDialogOpen = false;
   String _selectedMissionId = "";
+  bool _setupOpen = true;
+  bool _toolsOpen = false;
   final TextEditingController _customSessionController = TextEditingController();
   final TextEditingController _pomoFocusController = TextEditingController();
   final TextEditingController _pomoBreakController = TextEditingController();
@@ -143,11 +155,151 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
   void _startTimer() {
     _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (mounted) {
+        final now = DateTime.now().millisecondsSinceEpoch;
         setState(() {
-          _now = DateTime.now().millisecondsSinceEpoch;
+          _now = now;
         });
+
+        // Auto-suggest breaks during running sessions (deterministic scheduling
+        // is handled in the provider; we just poll at a safe cadence).
+        if (!_breakDialogOpen && (now - _lastAutoBreakCheckAtMs) >= 15000) {
+          _lastAutoBreakCheckAtMs = now;
+          unawaited(_maybeOfferBreakWhileRunning());
+        }
       }
     });
+  }
+
+  String _formatHm(int atMs) {
+    final d = DateTime.fromMillisecondsSinceEpoch(atMs);
+    final hh = d.hour.toString().padLeft(2, '0');
+    final mm = d.minute.toString().padLeft(2, '0');
+    return '$hh:$mm';
+  }
+
+  Future<void> _showDistractionLogDialog(WidgetRef ref, FocusOpenSession session) async {
+    if (!mounted) return;
+
+    final controller = TextEditingController();
+    const suggestions = <String>['Phone', 'Chat', 'Email', 'Noise', 'Snack', 'Other'];
+
+    String? note;
+    try {
+      note = await showDialog<String>(
+        context: context,
+        barrierDismissible: true,
+        builder: (context) {
+          final t = Theme.of(context).textTheme;
+          return AlertDialog(
+            backgroundColor: AppTheme.background,
+            title: Text(
+              'Log distraction',
+              style: (t.titleMedium ?? const TextStyle()).copyWith(
+                color: AppTheme.textPrimary,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'Capture a quick note so you can come back to it later.',
+                  style: (t.bodySmall ?? const TextStyle()).copyWith(color: AppTheme.textSecondary),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    for (final s in suggestions)
+                      ActionChip(
+                        label: Text(s),
+                        onPressed: () {
+                          if (s == 'Other') return;
+                          controller.text = s;
+                          controller.selection = TextSelection.collapsed(offset: controller.text.length);
+                        },
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: controller,
+                  autofocus: true,
+                  textInputAction: TextInputAction.done,
+                  decoration: const InputDecoration(
+                    hintText: 'e.g. “Phone: reply to Alex”',
+                  ),
+                  style: const TextStyle(color: AppTheme.textPrimary),
+                  onSubmitted: (_) {
+                    final v = controller.text.trim();
+                    if (v.isEmpty) return;
+                    Navigator.of(context).pop(v);
+                  },
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton.icon(
+                onPressed: () {
+                  final v = controller.text.trim();
+                  if (v.isEmpty) {
+                    Navigator.of(context).pop();
+                    return;
+                  }
+                  Navigator.of(context).pop(v);
+                },
+                icon: const Icon(LucideIcons.plus, size: 16),
+                label: const Text('Log'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppTheme.primary,
+                  foregroundColor: Colors.black,
+                ),
+              ),
+            ],
+          );
+        },
+      );
+    } finally {
+      controller.dispose();
+    }
+
+    final cleaned = (note ?? '').trim();
+    if (cleaned.isEmpty) return;
+
+    ref.read(userProvider.notifier).addDistractionNote(session.id, text: cleaned);
+    if (!mounted) return;
+    AppToast.show(
+      context,
+      message: 'Distraction logged.',
+      icon: LucideIcons.bookmark,
+      duration: const Duration(seconds: 2),
+    );
+  }
+
+  Future<void> _maybeOfferBreakWhileRunning() async {
+    if (!mounted) return;
+
+    final user = ref.read(userProvider);
+    if (!user.focus.settings.aiDirector.allowBreakOffersDuringRunning) return;
+    final activeId = user.focus.activeSessionId;
+    if (activeId == null) return;
+
+    FocusOpenSession? session;
+    try {
+      session = user.focus.openSessions.firstWhere((s) => s.id == activeId);
+    } catch (_) {
+      session = null;
+    }
+    if (session == null) return;
+    if (session.status != 'running') return;
+
+    await _maybeOfferBreak(ref, session, allowDuringRunning: true);
   }
 
   String _formatDuration(int ms) {
@@ -163,6 +315,184 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
     return "$hh:$mm:$ss";
   }
 
+  Future<void> _showSessionSummarySheet(FocusSessionLogEntry log) async {
+    if (!mounted) return;
+
+    final rootContext = context;
+    final title = (log.questTitle ?? '').trim().isNotEmpty ? log.questTitle!.trim() : 'Focus session';
+    final actualMinutes = math.max(0, (log.totalMs / 60000).ceil());
+    final expected = log.expectedMinutes;
+    final delta = log.deltaMinutes;
+
+    String? deltaLabel;
+    if (expected != null && expected > 0 && delta != null) {
+      if (delta == 0) {
+        deltaLabel = 'On target';
+      } else if (delta > 0) {
+        deltaLabel = '${delta}m under target';
+      } else {
+        deltaLabel = '${(-delta)}m over target';
+      }
+    }
+
+    await showModalBottomSheet<void>(
+      context: rootContext,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) {
+        return SafeArea(
+          top: false,
+          child: Container(
+            decoration: BoxDecoration(
+              color: AppTheme.cardBg,
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
+              border: Border.all(color: AppTheme.borderColor),
+            ),
+            padding: const EdgeInsets.fromLTRB(18, 10, 18, 18),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Center(
+                  child: Container(
+                    width: 44,
+                    height: 5,
+                    decoration: BoxDecoration(
+                      color: AppTheme.borderColor,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    const Icon(LucideIcons.checkCircle2, color: AppTheme.primary, size: 18),
+                    const SizedBox(width: 10),
+                    const Expanded(
+                      child: Text(
+                        'Session complete',
+                        style: TextStyle(
+                          color: AppTheme.primary,
+                          letterSpacing: 0.6,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.of(sheetContext).pop(),
+                      icon: const Icon(LucideIcons.x, color: AppTheme.textSecondary),
+                      visualDensity: VisualDensity.compact,
+                      tooltip: 'Close',
+                    ),
+                  ],
+                ),
+                Text(
+                  title,
+                  style: const TextStyle(
+                    color: AppTheme.textPrimary,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                  ),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 14),
+                CyberCard(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: _SummaryKpi(label: 'Duration', value: _formatDuration(log.totalMs)),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: _SummaryKpi(label: 'Progress', value: '+${log.earnedExp}'),
+                          ),
+                        ],
+                      ),
+                      if (expected != null && expected > 0) ...[
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                'Expected: ${expected}m',
+                                style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+                              ),
+                            ),
+                            if (deltaLabel != null)
+                              Text(
+                                deltaLabel,
+                                style: TextStyle(
+                                  color: (delta ?? 0) < 0 ? Colors.redAccent : AppTheme.primary,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ],
+                      const SizedBox(height: 10),
+                      Text(
+                        'Logged $actualMinutes minute${actualMinutes == 1 ? '' : 's'}',
+                        style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    Expanded(
+                      child: CyberButton(
+                        text: 'Back',
+                        variant: CyberButtonVariant.outline,
+                        icon: LucideIcons.chevronLeft,
+                        onPressed: () {
+                          Navigator.of(sheetContext).pop();
+                          if (!rootContext.mounted) return;
+                          if (rootContext.canPop()) {
+                            rootContext.pop();
+                          } else {
+                            rootContext.go('/');
+                          }
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: CyberButton(
+                        text: 'Analytics',
+                        variant: CyberButtonVariant.primary,
+                        icon: LucideIcons.lineChart,
+                        onPressed: () {
+                          Navigator.of(sheetContext).pop();
+                          if (!rootContext.mounted) return;
+                          rootContext.go('/stats');
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                CyberButton(
+                  text: 'Start another focus',
+                  fullWidth: true,
+                  variant: CyberButtonVariant.outline,
+                  icon: LucideIcons.play,
+                  onPressed: () => Navigator.of(sheetContext).pop(),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   ({String hh, String mm, String ss}) _durationParts(int ms) {
     if (ms < 0) ms = 0;
     final totalSeconds = (ms / 1000).floor();
@@ -175,6 +505,19 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
     return (hh: hh, mm: mm, ss: ss);
   }
 
+  TextStyle _timerTextStyle(BuildContext context, {double fontSize = 64}) {
+    final t = Theme.of(context).textTheme;
+    final base = (t.displayLarge ?? const TextStyle()).copyWith(
+      fontSize: fontSize,
+      height: 0.95,
+      fontWeight: FontWeight.w800,
+      letterSpacing: 1.0,
+      color: AppTheme.textPrimary,
+    );
+
+    return AppTheme.tabularFigures(base);
+  }
+
   int _calculateElapsed(FocusOpenSession? session) {
     if (session == null) return 0;
     
@@ -185,11 +528,12 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
     // If 'running', last segment endMs is null.
     
     int total = 0;
-    for (var segment in session.segments) {
+    for (final segment in session.segments) {
       final end = segment.endMs ?? _now;
-      total += (end - segment.startMs);
+      final delta = end - segment.startMs;
+      if (delta > 0) total += delta;
     }
-    return total > 0 ? total : 0;
+    return total;
   }
 
   Future<void> _maybeOfferBreak(
@@ -197,33 +541,70 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
     FocusOpenSession session, {
     bool force = false,
     bool issued = false,
+    bool allowDuringRunning = false,
   }) async {
+    if (_breakDialogOpen) return;
     final offer = ref.read(userProvider.notifier).offerBreakForSession(
           session.id,
           force: force,
           issued: issued,
+          allowDuringRunning: allowDuringRunning,
         );
     if (offer == null) return;
     if (!mounted) return;
+    _breakDialogOpen = true;
 
     final breakMinutes = offer.breakMinutes;
     final bonusXp = offer.skipBonusXp;
+    final why = offer.reason;
 
-    final take = await showDialog<bool>(
+    bool? take;
+    try {
+      take = await showDialog<bool>(
       context: context,
       barrierDismissible: true,
       builder: (context) {
+        final t = Theme.of(context).textTheme;
         return AlertDialog(
           backgroundColor: AppTheme.background,
-          title: const Text(
-            'Break time?',
-            style: TextStyle(color: AppTheme.textPrimary),
+          title: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Break time?',
+                  style: (t.titleMedium ?? const TextStyle()).copyWith(color: AppTheme.textPrimary, fontWeight: FontWeight.w800),
+                ),
+              ),
+              if (why != null && why.trim().isNotEmpty)
+                Tooltip(
+                  message: why.trim(),
+                  triggerMode: TooltipTriggerMode.tap,
+                  child: IconButton(
+                    onPressed: () {},
+                    icon: const Icon(LucideIcons.info, size: 18, color: AppTheme.textSecondary),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                ),
+            ],
           ),
-          content: Text(
-            bonusXp > 0
-                ? 'Take a $breakMinutes minute break, or skip for +$bonusXp XP.'
-                : 'Take a $breakMinutes minute break?',
-            style: const TextStyle(color: AppTheme.textSecondary),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                bonusXp > 0
+                    ? 'Take a $breakMinutes minute break, or skip for a bonus.'
+                    : 'Take a $breakMinutes minute break?',
+                style: (t.bodyMedium ?? const TextStyle()).copyWith(color: AppTheme.textSecondary),
+              ),
+              if (why != null && why.trim().isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(
+                  'Why: ${why.trim()}',
+                  style: (t.bodySmall ?? const TextStyle()).copyWith(color: AppTheme.textSecondary.withValues(alpha: 0.9)),
+                ),
+              ],
+            ],
           ),
           actions: [
             TextButton(
@@ -232,7 +613,7 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
             ),
             TextButton(
               onPressed: () => Navigator.of(context).pop(false),
-              child: Text(bonusXp > 0 ? 'Skip (+$bonusXp XP)' : 'Skip'),
+              child: Text(bonusXp > 0 ? 'Skip (bonus)' : 'Skip'),
             ),
             ElevatedButton(
               onPressed: () => Navigator.of(context).pop(true),
@@ -246,6 +627,9 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
         );
       },
     );
+    } finally {
+      _breakDialogOpen = false;
+    }
 
     if (take == null) return;
     final notifier = ref.read(userProvider.notifier);
@@ -260,9 +644,103 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
       notifier.recordBreakSkipped(session.id);
       if (mounted && bonusXp > 0) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Break skipped: +$bonusXp XP')),
+          const SnackBar(content: Text('Break skipped.')),
         );
       }
+    }
+  }
+
+  Future<void> _showAiPreflightForQuest(Quest quest) async {
+    if (!mounted) return;
+
+    // Show a simple blocking loader to keep the UI feeling responsive.
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) {
+        return const AlertDialog(
+          backgroundColor: AppTheme.background,
+          content: Row(
+            children: [
+              SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: AppTheme.primary)),
+              SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  'Generating preflight…',
+                  style: TextStyle(color: AppTheme.textPrimary),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+
+    String text;
+    try {
+      text = await MissionDescriptionAiService.enhance(
+        title: quest.title,
+        description: quest.description,
+        expectedMinutes: quest.expectedMinutes,
+      );
+    } catch (_) {
+      text = '';
+    }
+
+    if (!mounted) return;
+    Navigator.of(context).pop();
+
+    final cleaned = text.trim();
+    if (cleaned.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not generate a preflight right now.')),
+      );
+      return;
+    }
+
+    final send = await showDialog<bool>(
+      context: context,
+      barrierDismissible: true,
+      builder: (context) {
+        final t = Theme.of(context).textTheme;
+        return AlertDialog(
+          backgroundColor: AppTheme.background,
+          title: Text(
+            'AI Preflight',
+            style: (t.titleMedium ?? const TextStyle()).copyWith(color: AppTheme.textPrimary, fontWeight: FontWeight.w800),
+          ),
+          content: SingleChildScrollView(
+            child: Text(
+              cleaned,
+              style: (t.bodyMedium ?? const TextStyle()).copyWith(color: AppTheme.textSecondary, height: 1.35),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('Close'),
+            ),
+            ElevatedButton.icon(
+              onPressed: () => Navigator.of(context).pop(true),
+              icon: const Icon(LucideIcons.inbox, size: 16),
+              label: const Text('Send to Inbox'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppTheme.primary,
+                foregroundColor: Colors.black,
+              ),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (send == true) {
+      final msg = 'AI Preflight — ${quest.title}\n\n$cleaned';
+      ref.read(userProvider.notifier).pushAiInboxMessage(msg, read: false, setPending: false);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Preflight sent to AI Inbox.')),
+      );
     }
   }
 
@@ -273,6 +751,7 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
     final myDeviceId = identity?.id;
     final focusState = userStats.focus;
     final missions = userStats.quests.where((q) => !q.completed).toList();
+    final remoteActive = ref.watch(activeFocusSessionSyncProvider);
     
     // Determine active/selected session
     // Logic: Look for open session matching selectedMissionId (which could be a questId OR a sessionId for custom)
@@ -294,17 +773,41 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
        } catch (_) {}
     }
 
-    final sessionDeviceId = selectedSession?.deviceId;
-    final isOwnedHere = (myDeviceId == null || sessionDeviceId == null) ? true : sessionDeviceId == myDeviceId;
+    final ActiveFocusSessionSyncState? remoteForSelected =
+      (selectedSession != null && remoteActive != null && remoteActive.sessionId == selectedSession.id)
+        ? remoteActive
+        : null;
 
-    final isRunning = selectedSession?.status == 'running' && isOwnedHere;
-    final isRunningRemote = selectedSession?.status == 'running' && !isOwnedHere;
-    final isPaused = selectedSession?.status == 'paused';
+    final effectiveSessionDeviceId = remoteForSelected?.controlledByDeviceId ?? selectedSession?.deviceId;
+    final effectiveStatus = remoteForSelected?.status ?? selectedSession?.status;
+
+    final isOwnedHere = (myDeviceId == null || effectiveSessionDeviceId == null)
+      ? true
+      : effectiveSessionDeviceId == myDeviceId;
+
+    final isRunning = effectiveStatus == 'running' && isOwnedHere;
+    final isRunningRemote = effectiveStatus == 'running' && !isOwnedHere;
+    final isPaused = effectiveStatus == 'paused';
     final isAbandoned = selectedSession?.status == 'abandoned';
+
+    final ambientMode = isRunningRemote
+      ? FocusAmbientMode.runningRemote
+      : (isRunning
+        ? FocusAmbientMode.running
+        : (isPaused ? FocusAmbientMode.paused : FocusAmbientMode.idle));
+
+    final showSetupSection = !isRunning && !isPaused && !isRunningRemote;
+
+    final timerAccent = isPaused
+      ? AppTheme.secondary
+      : (isRunning ? Colors.greenAccent : AppTheme.primary);
     
     // Timer values
-    final elapsedMs = _calculateElapsed(selectedSession);
+    final elapsedMs = (remoteForSelected != null && remoteForSelected.isRunning)
+      ? remoteForSelected.elapsedMsAt(_now)
+      : _calculateElapsed(selectedSession);
     final settings = focusState.settings;
+    final controlsLocked = settings.lockControls;
     final focusGoalMs = settings.pomodoro.focusMinutes * 60 * 1000;
     // Pomo logic: countdown. Stopwatch: count up.
     final displayMs = settings.mode == 'pomodoro' 
@@ -348,273 +851,589 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
       customHeading: _customSessionController.text,
     );
 
+    final focusShieldSupported = !kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.android ||
+            defaultTargetPlatform == TargetPlatform.windows);
+    final distractionControls = userStats.distractionControls;
+
     return Scaffold(
-      appBar: AppBar(
-        backgroundColor: Colors.transparent,
-        elevation: 0,
+      appBar: PremiumAppBar(
+        icon: LucideIcons.timer,
+        title: 'Focus',
+        subtitle: titleText.isNotEmpty ? titleText : 'One mission at a time',
         leading: IconButton(
           icon: const Icon(LucideIcons.chevronLeft),
           onPressed: () => context.go('/'),
         ),
-        title: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(LucideIcons.timer, color: AppTheme.primary),
-            const SizedBox(width: 8),
-            Flexible(
-              child: Text(
-                'Focus',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: AppTheme.primary,
-                  fontWeight: FontWeight.bold,
+        actions: const [
+          AiInboxBellAction(),
+        ],
+      ),
+      body: Stack(
+        children: [
+          Positioned.fill(
+            child: FocusAmbientBackground(mode: ambientMode),
+          ),
+          PageEntrance(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.only(bottom: 96),
+              child: PageContainer(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+              // Timer hero: the only primary surface in this screen.
+              CyberCard(
+                padding: AppTheme.cardPaddingStandard,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Builder(
+                      builder: (context) {
+                        final t = Theme.of(context).textTheme;
+                        final status = isRunningRemote
+                            ? 'Running on another device'
+                            : isRunning
+                                ? 'Running'
+                                : isPaused
+                                    ? 'Paused'
+                                    : 'Ready';
+                        return Row(
+                          children: [
+                            const Icon(LucideIcons.timer, size: 16, color: AppTheme.primary),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Focus timer',
+                                style: (t.labelLarge ?? const TextStyle()).copyWith(
+                                  color: AppTheme.primary,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: 0.6,
+                                ),
+                              ),
+                            ),
+                            Text(
+                              status,
+                              style: (t.bodySmall ?? const TextStyle()).copyWith(color: AppTheme.textSecondary),
+                            ),
+                            if (controlsLocked && (isRunning || isPaused)) ...[
+                              const SizedBox(width: 8),
+                              const Icon(LucideIcons.lock, size: 14, color: AppTheme.textSecondary),
+                            ],
+                          ],
+                        );
+                      },
+                    ),
+                    if (titleText.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        titleText,
+                        style: const TextStyle(
+                          fontSize: 16,
+                          color: AppTheme.textPrimary,
+                          fontWeight: FontWeight.w700,
+                        ),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                      ),
+                    ],
+                    if (isPaused) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        decoration: BoxDecoration(
+                          color: AppTheme.secondary.withValues(alpha: 0.10),
+                          border: Border.all(color: AppTheme.secondary.withValues(alpha: 0.35)),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(LucideIcons.pauseCircle, size: 18, color: AppTheme.secondary),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Paused',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .labelLarge
+                                        ?.copyWith(color: AppTheme.secondary, fontWeight: FontWeight.w900),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  const Text(
+                                    'Timer is frozen. Resume when ready.',
+                                    style: TextStyle(color: AppTheme.textSecondary, fontSize: 12, height: 1.2),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    Center(
+                      child: Builder(
+                        builder: (context) {
+                          if (settings.clockStyle == 'flip') {
+                            final p = _durationParts(displayMs);
+                            return _FlipClock(
+                              hh: p.hh,
+                              mm: p.mm,
+                              ss: p.ss,
+                              soundEnabled: settings.flipClockSoundEnabled,
+                            );
+                          }
+
+                          return Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+                            decoration: BoxDecoration(
+                              color: AppTheme.cardBg.withValues(alpha: 0.55),
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(color: timerAccent.withValues(alpha: 0.22)),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.35),
+                                  blurRadius: 18,
+                                  offset: const Offset(0, 8),
+                                ),
+                                BoxShadow(
+                                  color: timerAccent.withValues(alpha: 0.08),
+                                  blurRadius: 18,
+                                  offset: const Offset(0, 8),
+                                ),
+                              ],
+                            ),
+                            child: Text(
+                              _formatDuration(displayMs),
+                              style: _timerTextStyle(context, fontSize: 64),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                    if (settings.mode == 'pomodoro')
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6.0),
+                        child: Text(
+                          selectedSession == null
+                              ? 'Goal: ${settings.pomodoro.focusMinutes}m'
+                              : "Elapsed: ${_formatDuration(elapsedMs)}  •  Goal: ${settings.pomodoro.focusMinutes}m",
+                          textAlign: TextAlign.center,
+                          style: AppTheme.tabularFigures(
+                            (Theme.of(context).textTheme.bodySmall ?? const TextStyle()).copyWith(
+                              color: AppTheme.textSecondary,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                      ),
+                    const SizedBox(height: 16),
+                    _buildControls(
+                      ref,
+                      selectedSession,
+                      remoteForSelected,
+                      isRunning,
+                      isRunningRemote,
+                      isPaused,
+                      isAbandoned,
+                      settings,
+                    ),
+                  ],
                 ),
               ),
-            ),
-          ],
-        ),
-        actions: [
-          const AiInboxBellAction(),
-          Padding(
-            padding: const EdgeInsets.only(right: 16.0),
-            child: Center(
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF1e2a3a),
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 160),
-                  child: const Text(
-                    'One mission at a time',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    softWrap: false,
-                    style: TextStyle(
-                      color: AppTheme.primary,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                    ),
+
+              if (showSetupSection) ...[
+                const SizedBox(height: 12),
+                _buildCollapsibleSection(
+                  title: 'Setup',
+                  icon: LucideIcons.slidersHorizontal,
+                  isOpen: _setupOpen,
+                  onToggle: () => setState(() => _setupOpen = !_setupOpen),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      // Mission selector
+                      _buildMissionSelector(missions, false),
+                      const SizedBox(height: 14),
+
+                      if (settings.mode == 'pomodoro') ...[
+                        const Text(
+                          'Intent preset',
+                          style: TextStyle(color: AppTheme.textSecondary, fontSize: 12, fontWeight: FontWeight.w700),
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          alignment: WrapAlignment.center,
+                          children: [
+                            ChoiceChip(
+                              label: const Text('Deep work'),
+                              selected: settings.intentPreset == 'deep_work',
+                              onSelected: (_) {
+                                if (settings.intentPreset == 'deep_work' && settings.pomodoro.focusMinutes == 50 && settings.pomodoro.breakMinutes == 10) {
+                                  return;
+                                }
+                                ref.read(userProvider.notifier).updateFocusSettings(
+                                      focusState.settings.copyWith(
+                                        mode: 'pomodoro',
+                                        intentPreset: 'deep_work',
+                                        pomodoro: focusState.settings.pomodoro.copyWith(
+                                          focusMinutes: 50,
+                                          breakMinutes: 10,
+                                        ),
+                                      ),
+                                    );
+                              },
+                              selectedColor: AppTheme.primary,
+                              labelStyle: TextStyle(
+                                color: settings.intentPreset == 'deep_work' ? Colors.black : AppTheme.textSecondary,
+                                fontWeight: FontWeight.w600,
+                              ),
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            ChoiceChip(
+                              label: const Text('Study'),
+                              selected: settings.intentPreset == 'study',
+                              onSelected: (_) {
+                                if (settings.intentPreset == 'study' && settings.pomodoro.focusMinutes == 25 && settings.pomodoro.breakMinutes == 5) {
+                                  return;
+                                }
+                                ref.read(userProvider.notifier).updateFocusSettings(
+                                      focusState.settings.copyWith(
+                                        mode: 'pomodoro',
+                                        intentPreset: 'study',
+                                        pomodoro: focusState.settings.pomodoro.copyWith(
+                                          focusMinutes: 25,
+                                          breakMinutes: 5,
+                                        ),
+                                      ),
+                                    );
+                              },
+                              selectedColor: AppTheme.primary,
+                              labelStyle: TextStyle(
+                                color: settings.intentPreset == 'study' ? Colors.black : AppTheme.textSecondary,
+                                fontWeight: FontWeight.w600,
+                              ),
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            ChoiceChip(
+                              label: const Text('Custom'),
+                              selected: settings.intentPreset == 'custom',
+                              onSelected: (_) {
+                                if (settings.intentPreset == 'custom') return;
+                                ref.read(userProvider.notifier).updateFocusSettings(
+                                      focusState.settings.copyWith(mode: 'pomodoro', intentPreset: 'custom'),
+                                    );
+                              },
+                              selectedColor: AppTheme.primary,
+                              labelStyle: TextStyle(
+                                color: settings.intentPreset == 'custom' ? Colors.black : AppTheme.textSecondary,
+                                fontWeight: FontWeight.w600,
+                              ),
+                              visualDensity: VisualDensity.compact,
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 14),
+                      ],
+
+                      // Mode + Pomodoro inputs row
+                      LayoutBuilder(
+                        builder: (context, constraints) {
+                          final wide = constraints.maxWidth >= 900;
+                          final showInputs = settings.mode == 'pomodoro';
+                          final modeRow = Row(
+                            children: [
+                              _buildModeButton(settings.mode == 'pomodoro', "Pomodoro", () {
+                                ref.read(userProvider.notifier).updateFocusSettings(
+                                      focusState.settings.copyWith(mode: 'pomodoro'),
+                                    );
+                              }),
+                              const SizedBox(width: 10),
+                              _buildModeButton(settings.mode == 'stopwatch', "Stopwatch", () {
+                                ref.read(userProvider.notifier).updateFocusSettings(
+                                      focusState.settings.copyWith(mode: 'stopwatch'),
+                                    );
+                              }),
+                            ],
+                          );
+
+                          final inputs = showInputs ? _buildPomodoroInputs(ref, settings) : const SizedBox.shrink();
+
+                          if (!wide) {
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                modeRow,
+                                if (showInputs) ...[
+                                  const SizedBox(height: 12),
+                                  inputs,
+                                ],
+                              ],
+                            );
+                          }
+
+                          return Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(child: modeRow),
+                              const SizedBox(width: 16),
+                              if (showInputs) SizedBox(width: 520, child: inputs),
+                            ],
+                          );
+                        },
+                      ),
+
+                      const SizedBox(height: 14),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        alignment: WrapAlignment.center,
+                        children: [
+                          ChoiceChip(
+                            label: const Text('Normal'),
+                            selected: settings.clockStyle == 'normal',
+                            onSelected: (_) {
+                              if (settings.clockStyle == 'normal') return;
+                              ref.read(userProvider.notifier).updateFocusSettings(
+                                    focusState.settings.copyWith(clockStyle: 'normal'),
+                                  );
+                            },
+                            selectedColor: AppTheme.primary,
+                            labelStyle: TextStyle(
+                              color: settings.clockStyle == 'normal' ? Colors.black : AppTheme.textSecondary,
+                              fontWeight: FontWeight.w600,
+                            ),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          ChoiceChip(
+                            label: const Text('Flip'),
+                            selected: settings.clockStyle == 'flip',
+                            onSelected: (_) {
+                              if (settings.clockStyle == 'flip') return;
+                              ref.read(userProvider.notifier).updateFocusSettings(
+                                    focusState.settings.copyWith(clockStyle: 'flip'),
+                                  );
+                            },
+                            selectedColor: AppTheme.primary,
+                            labelStyle: TextStyle(
+                              color: settings.clockStyle == 'flip' ? Colors.black : AppTheme.textSecondary,
+                              fontWeight: FontWeight.w600,
+                            ),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                        ],
+                      ),
+                      if (settings.clockStyle == 'flip') ...[
+                        const SizedBox(height: 8),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(LucideIcons.volume2, size: 16, color: AppTheme.textSecondary),
+                            const SizedBox(width: 8),
+                            const Text(
+                              'Flip tick sound',
+                              style: TextStyle(color: AppTheme.textSecondary, fontSize: 12, fontWeight: FontWeight.w600),
+                            ),
+                            const SizedBox(width: 10),
+                            Switch.adaptive(
+                              value: settings.flipClockSoundEnabled,
+                              onChanged: (v) {
+                                ref.read(userProvider.notifier).updateFocusSettings(
+                                      focusState.settings.copyWith(flipClockSoundEnabled: v),
+                                    );
+                              },
+                              activeThumbColor: AppTheme.primary,
+                            ),
+                          ],
+                        ),
+                      ],
+
+                      const SizedBox(height: 14),
+                      _buildBreakControls(ref, settings),
+                    ],
                   ),
+                ),
+              ],
+
+              const SizedBox(height: 12),
+              _buildCollapsibleSection(
+                title: 'Session tools',
+                icon: LucideIcons.wrench,
+                isOpen: _toolsOpen,
+                onToggle: () => setState(() => _toolsOpen = !_toolsOpen),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    CyberButton(
+                      text: controlsLocked ? 'Unlock controls' : 'Lock controls',
+                      fullWidth: true,
+                      variant: controlsLocked ? CyberButtonVariant.primary : CyberButtonVariant.outline,
+                      icon: controlsLocked ? LucideIcons.unlock : LucideIcons.lock,
+                      onPressed: () {
+                        ref.read(userProvider.notifier).updateFocusSettings(
+                              settings.copyWith(lockControls: !controlsLocked),
+                            );
+                        if (!mounted) return;
+                        AppToast.show(
+                          context,
+                          message: controlsLocked ? 'Controls unlocked.' : 'Controls locked (tap Unlock to re-enable).',
+                          icon: controlsLocked ? LucideIcons.unlock : LucideIcons.lock,
+                          duration: const Duration(seconds: 3),
+                        );
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    if (focusShieldSupported) ...[
+                      Row(
+                        children: [
+                          Expanded(
+                            child: CyberButton(
+                              text: distractionControls.enabled ? 'Focus Shield: ON' : 'Focus Shield: OFF',
+                              variant: distractionControls.enabled
+                                  ? CyberButtonVariant.primary
+                                  : CyberButtonVariant.outline,
+                              icon: LucideIcons.shield,
+                              onPressed: () {
+                                ref.read(userProvider.notifier).updateDistractionControls(
+                                      distractionControls.copyWith(enabled: !distractionControls.enabled),
+                                    );
+                              },
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: CyberButton(
+                              text: 'Configure',
+                              variant: CyberButtonVariant.outline,
+                              icon: LucideIcons.settings,
+                              onPressed: () => context.push('/settings/distractions'),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                    ],
+
+                    if (selectedSession != null && selectedSession.status != 'abandoned' && !isRunningRemote) ...[
+                      CyberButton(
+                        text: 'Log distraction',
+                        fullWidth: true,
+                        variant: CyberButtonVariant.outline,
+                        icon: LucideIcons.bookmark,
+                        onPressed: () => _showDistractionLogDialog(ref, selectedSession!),
+                      ),
+                      const SizedBox(height: 10),
+                      if (selectedSession.distractions.isNotEmpty) ...[
+                        Text(
+                          'This session: ${selectedSession.distractions.length} note(s)',
+                          style: const TextStyle(
+                            color: AppTheme.textSecondary,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        ...selectedSession.distractions.reversed.take(3).map(
+                              (d) => Padding(
+                                padding: const EdgeInsets.only(bottom: 6),
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      _formatHm(d.atMs),
+                                      style: const TextStyle(
+                                        color: AppTheme.textSecondary,
+                                        fontSize: 11,
+                                        fontFeatures: [FontFeature.tabularFigures()],
+                                      ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Text(
+                                        d.text,
+                                        style: const TextStyle(color: AppTheme.textPrimary, fontSize: 12),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                        const SizedBox(height: 12),
+                      ],
+                    ],
+                    _buildWhiteNoiseControls(ref, settings),
+                  ],
+                ),
+              ),
+
+              const SizedBox(height: 16),
+              _buildRecentSessions(userStats, missions),
+                  ],
                 ),
               ),
             ),
           ),
         ],
       ),
-      body: PageEntrance(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.only(bottom: 96),
-          child: PageContainer(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-              CyberCard(
-                padding: const EdgeInsets.all(16.0),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const Text(
-                      "Mission Focus Timer",
-                      style: TextStyle(
-                        color: AppTheme.primary,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 0.3,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
+    );
+  }
 
-                    // Mode + Pomodoro inputs row
-                    LayoutBuilder(
-                      builder: (context, constraints) {
-                        final wide = constraints.maxWidth >= 900;
-                        final showInputs = !isRunning && !isPaused && settings.mode == 'pomodoro';
-                        final modeRow = Row(
-                          children: [
-                            _buildModeButton(settings.mode == 'pomodoro', "Pomodoro", () {
-                              ref.read(userProvider.notifier).updateFocusSettings(
-                                    focusState.settings.copyWith(mode: 'pomodoro'),
-                                  );
-                            }),
-                            const SizedBox(width: 10),
-                            _buildModeButton(settings.mode == 'stopwatch', "Stopwatch", () {
-                              ref.read(userProvider.notifier).updateFocusSettings(
-                                    focusState.settings.copyWith(mode: 'stopwatch'),
-                                  );
-                            }),
-                          ],
-                        );
-
-                        final inputs = showInputs ? _buildPomodoroInputs(ref, settings) : const SizedBox.shrink();
-
-                        if (!wide) {
-                          return Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              modeRow,
-                              if (showInputs) ...[
-                                const SizedBox(height: 12),
-                                inputs,
-                              ],
-                            ],
-                          );
-                        }
-
-                        return Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(child: modeRow),
-                            const SizedBox(width: 16),
-                            if (showInputs) SizedBox(width: 520, child: inputs),
-                          ],
-                        );
-                      },
-                    ),
-
-                    const SizedBox(height: 12),
-
-                    // Mission selector
-                    _buildMissionSelector(missions, isRunning || isPaused || isRunningRemote),
-
-                    const SizedBox(height: 18),
-
-                    // Timer display
-                    if (titleText.isNotEmpty)
-                      Center(
-                        child: Column(
-                          children: [
-                            Text(
-                              titleText,
-                              style: const TextStyle(
-                                fontSize: 16,
-                                color: AppTheme.textPrimary,
-                                fontWeight: FontWeight.w600,
-                              ),
-                              textAlign: TextAlign.center,
-                            ),
-                            const SizedBox(height: 8),
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 6,
-                              alignment: WrapAlignment.center,
-                              children: [
-                                ChoiceChip(
-                                  label: const Text('Normal'),
-                                  selected: settings.clockStyle == 'normal',
-                                  onSelected: (_) {
-                                    if (settings.clockStyle == 'normal') return;
-                                    ref.read(userProvider.notifier).updateFocusSettings(
-                                          focusState.settings.copyWith(clockStyle: 'normal'),
-                                        );
-                                  },
-                                  selectedColor: AppTheme.primary,
-                                  labelStyle: TextStyle(
-                                    color: settings.clockStyle == 'normal' ? Colors.black : AppTheme.textSecondary,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                  visualDensity: VisualDensity.compact,
-                                ),
-                                ChoiceChip(
-                                  label: const Text('Flip'),
-                                  selected: settings.clockStyle == 'flip',
-                                  onSelected: (_) {
-                                    if (settings.clockStyle == 'flip') return;
-                                    ref.read(userProvider.notifier).updateFocusSettings(
-                                          focusState.settings.copyWith(clockStyle: 'flip'),
-                                        );
-                                  },
-                                  selectedColor: AppTheme.primary,
-                                  labelStyle: TextStyle(
-                                    color: settings.clockStyle == 'flip' ? Colors.black : AppTheme.textSecondary,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                  visualDensity: VisualDensity.compact,
-                                ),
-                              ],
-                            ),
-                            if (settings.clockStyle == 'flip') ...[
-                              const SizedBox(height: 8),
-                              Row(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  const Icon(LucideIcons.volume2, size: 16, color: AppTheme.textSecondary),
-                                  const SizedBox(width: 8),
-                                  const Text(
-                                    'Flip tick sound',
-                                    style: TextStyle(color: AppTheme.textSecondary, fontSize: 12, fontWeight: FontWeight.w600),
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Switch.adaptive(
-                                    value: settings.flipClockSoundEnabled,
-                                    onChanged: (v) {
-                                      ref.read(userProvider.notifier).updateFocusSettings(
-                                            focusState.settings.copyWith(flipClockSoundEnabled: v),
-                                          );
-                                    },
-                                    activeColor: AppTheme.primary,
-                                  ),
-                                ],
-                              ),
-                            ],
-                            const SizedBox(height: 10),
-                            Builder(
-                              builder: (context) {
-                                if (settings.clockStyle == 'flip') {
-                                  final p = _durationParts(displayMs);
-                                  return _FlipClock(
-                                    hh: p.hh,
-                                    mm: p.mm,
-                                    ss: p.ss,
-                                    soundEnabled: settings.flipClockSoundEnabled,
-                                  );
-                                }
-
-                                return Text(
-                                  _formatDuration(displayMs),
-                                  style: const TextStyle(
-                                    fontSize: 60,
-                                    fontWeight: FontWeight.bold,
-                                    color: AppTheme.textPrimary,
-                                    fontFeatures: [FontFeature.tabularFigures()],
-                                  ),
-                                );
-                              },
-                            ),
-                            if (settings.mode == 'pomodoro' && selectedSession != null)
-                              Padding(
-                                padding: const EdgeInsets.only(top: 6.0),
-                                child: Text(
-                                  "Elapsed: ${_formatDuration(elapsedMs)}  •  Goal: ${settings.pomodoro.focusMinutes}m",
-                                  style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12),
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-
-                    const SizedBox(height: 16),
-
-                    _buildControls(ref, selectedSession, isRunning, isRunningRemote, isPaused, isAbandoned),
-
-                    const SizedBox(height: 14),
-                    _buildWhiteNoiseControls(ref, settings),
-
-                    const SizedBox(height: 14),
-                    _buildBreakControls(ref, settings),
-                  ],
+  Widget _buildCollapsibleSection({
+    required String title,
+    required IconData icon,
+    required bool isOpen,
+    required VoidCallback onToggle,
+    required Widget child,
+  }) {
+    final header = InkWell(
+      onTap: onToggle,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Row(
+          children: [
+            Icon(icon, size: 16, color: AppTheme.primary),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                title,
+                style: const TextStyle(
+                  color: AppTheme.textPrimary,
+                  fontWeight: FontWeight.w800,
                 ),
               ),
-
-              const SizedBox(height: 16),
-
-              _buildRecentSessions(userStats, missions),
-              ],
             ),
-          ),
+            Icon(
+              isOpen ? LucideIcons.chevronUp : LucideIcons.chevronDown,
+              size: 18,
+              color: AppTheme.textSecondary,
+            ),
+          ],
         ),
+      ),
+    );
+
+    return CyberCard(
+      padding: EdgeInsets.zero,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          header,
+          AnimatedCrossFade(
+            firstChild: const SizedBox.shrink(),
+            secondChild: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+              child: child,
+            ),
+            crossFadeState: isOpen ? CrossFadeState.showSecond : CrossFadeState.showFirst,
+            duration: const Duration(milliseconds: 180),
+          ),
+        ],
       ),
     );
   }
@@ -626,7 +1445,7 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
         decoration: BoxDecoration(
           color: isActive ? AppTheme.primary : Colors.transparent,
-          border: Border.all(color: AppTheme.primary.withOpacity(0.5)),
+          border: Border.all(color: AppTheme.primary.withValues(alpha: 0.5)),
           borderRadius: BorderRadius.circular(4),
         ),
         child: Text(
@@ -709,7 +1528,7 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: AppTheme.background.withOpacity(0.35),
+        color: AppTheme.background.withValues(alpha: 0.35),
         borderRadius: BorderRadius.circular(10),
         border: Border.all(color: AppTheme.borderColor),
       ),
@@ -880,7 +1699,7 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: AppTheme.background.withOpacity(0.35),
+        color: AppTheme.background.withValues(alpha: 0.35),
         borderRadius: BorderRadius.circular(10),
         border: Border.all(color: AppTheme.borderColor),
       ),
@@ -965,7 +1784,7 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
               ),
               const SizedBox(width: 12),
               const Expanded(
-                child: Text('Skip bonus XP', style: TextStyle(color: AppTheme.textSecondary, fontSize: 12)),
+                child: Text('Skip bonus', style: TextStyle(color: AppTheme.textSecondary, fontSize: 12)),
               ),
               const SizedBox(width: 8),
               SizedBox(
@@ -1000,7 +1819,10 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
                 onSubmitted: (val) {
                   final mins = (int.tryParse(val) ?? 25).clamp(1, 999);
                   ref.read(userProvider.notifier).updateFocusSettings(
-                        settings.copyWith(pomodoro: settings.pomodoro.copyWith(focusMinutes: mins)),
+                        settings.copyWith(
+                          intentPreset: 'custom',
+                          pomodoro: settings.pomodoro.copyWith(focusMinutes: mins),
+                        ),
                       );
                 },
               ),
@@ -1024,7 +1846,10 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
                 onSubmitted: (val) {
                   final mins = (int.tryParse(val) ?? 5).clamp(1, 999);
                   ref.read(userProvider.notifier).updateFocusSettings(
-                        settings.copyWith(pomodoro: settings.pomodoro.copyWith(breakMinutes: mins)),
+                        settings.copyWith(
+                          intentPreset: 'custom',
+                          pomodoro: settings.pomodoro.copyWith(breakMinutes: mins),
+                        ),
                       );
                 },
               ),
@@ -1116,11 +1941,30 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
   Widget _buildControls(
     WidgetRef ref,
     FocusOpenSession? session,
+    ActiveFocusSessionSyncState? remoteSync,
     bool isRunning,
     bool isRunningRemote,
     bool isPaused,
     bool isAbandoned,
+    FocusSettings settings,
   ) {
+    final hapticsEnabled = ref.watch(userProvider.select((u) => u.ui.hapticsEnabled));
+
+    void showControlsLockedToast() {
+      AppToast.show(
+        context,
+        message: 'Controls are locked.',
+        icon: LucideIcons.lock,
+        actionLabel: 'Unlock',
+        onAction: () {
+          ref.read(userProvider.notifier).updateFocusSettings(
+                settings.copyWith(lockControls: false),
+              );
+        },
+        duration: const Duration(seconds: 5),
+      );
+    }
+
     if (isAbandoned) {
       return CyberButton(
         text: "Rejoin Mission",
@@ -1133,8 +1977,10 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
     }
 
     if (isRunningRemote) {
-      final deviceLabel = session?.deviceLabel?.trim();
+      final deviceLabel = (remoteSync?.controlledByDeviceLabel ?? session?.deviceLabel)?.trim();
       final who = (deviceLabel != null && deviceLabel.isNotEmpty) ? deviceLabel : 'another device';
+      final heartbeatAgeMs = (remoteSync != null) ? (_now - remoteSync.lastHeartbeatAtMs) : null;
+      final isStale = heartbeatAgeMs != null && heartbeatAgeMs > 45 * 1000;
 
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1149,9 +1995,11 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
                   style: const TextStyle(color: AppTheme.primary, fontWeight: FontWeight.w800),
                 ),
                 const SizedBox(height: 6),
-                const Text(
-                  'You can take over this session here. Time will continue (not restart).',
-                  style: TextStyle(color: AppTheme.textSecondary, height: 1.35),
+                Text(
+                  isStale
+                      ? 'Last heartbeat was ${(heartbeatAgeMs / 1000).floor()}s ago. The session may be stale — takeover is likely safe.'
+                      : 'You can take over this session here. Time will continue (not restart).',
+                  style: const TextStyle(color: AppTheme.textSecondary, height: 1.35),
                 ),
               ],
             ),
@@ -1163,7 +2011,41 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
             icon: LucideIcons.arrowRight,
             onPressed: session == null
                 ? null
-                : () {
+                : () async {
+                    if (remoteSync != null && !isStale) {
+                      final ok = await showDialog<bool>(
+                        context: context,
+                        barrierDismissible: true,
+                        builder: (context) {
+                          return AlertDialog(
+                            backgroundColor: AppTheme.background,
+                            title: const Text(
+                              'Take over session?',
+                              style: TextStyle(color: AppTheme.textPrimary),
+                            ),
+                            content: Text(
+                              'This session is still active on $who. Taking over may cause a brief mismatch across devices until the other device stops or times out.',
+                              style: const TextStyle(color: AppTheme.textSecondary, height: 1.35),
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () => Navigator.of(context).pop(false),
+                                child: const Text('Cancel'),
+                              ),
+                              ElevatedButton(
+                                onPressed: () => Navigator.of(context).pop(true),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: AppTheme.primary,
+                                  foregroundColor: Colors.black,
+                                ),
+                                child: const Text('Take over'),
+                              ),
+                            ],
+                          );
+                        },
+                      );
+                      if (ok != true) return;
+                    }
                     unawaited(ref.read(userProvider.notifier).continueOpenSessionOnThisDevice(session.id));
                   },
           ),
@@ -1172,6 +2054,7 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
     }
     
     if (isRunning) {
+      final locked = settings.lockControls;
       return Column(
         children: [
           Row(
@@ -1182,7 +2065,12 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
                   variant: CyberButtonVariant.outline,
                   icon: LucideIcons.pause,
                   onPressed: () async {
+                    if (locked) {
+                      showControlsLockedToast();
+                      return;
+                    }
                     if (session == null) return;
+                    unawaited(HapticsService.playPause(enabled: hapticsEnabled));
                     ref.read(userProvider.notifier).pauseFocus();
                     await _maybeOfferBreak(ref, session);
                   },
@@ -1196,18 +2084,19 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
                     variant: CyberButtonVariant.primary, // Green usually
                     icon: LucideIcons.check,
                     onPressed: () {
+                       if (locked) {
+                         showControlsLockedToast();
+                         return;
+                       }
+                       unawaited(HapticsService.playComplete(enabled: hapticsEnabled));
                        final elapsed = _calculateElapsed(session);
                        // Need to pass questId. If active session is custom, questId might be null or session Id. 
                        // Check model.
                        final questId = session!.questId;
-                       ref.read(userProvider.notifier).completeMission(questId, elapsed);
-                       
-                       // After complete, go back when possible; otherwise fall back to home.
+                       final log = ref.read(userProvider.notifier).completeMission(questId, elapsed);
                        if (!mounted) return;
-                       if (context.canPop()) {
-                         context.pop();
-                       } else {
-                         context.go('/');
+                       if (log != null) {
+                         unawaited(_showSessionSummarySheet(log));
                        }
                     },
                   ),
@@ -1221,12 +2110,20 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
                     variant: CyberButtonVariant.outline,
                     icon: LucideIcons.square,
                     onPressed: () {
+                       if (locked) {
+                         showControlsLockedToast();
+                         return;
+                       }
+                       unawaited(HapticsService.playComplete(enabled: hapticsEnabled));
                        final elapsed = _calculateElapsed(session);
-                       ref.read(userProvider.notifier).completeMission(session!.id, elapsed);
+                       final log = ref.read(userProvider.notifier).completeMission(session!.id, elapsed);
                        setState(() {
                          _selectedMissionId = "";
                          _customSessionController.clear();
                        });
+                       if (log != null) {
+                         unawaited(_showSessionSummarySheet(log));
+                       }
                     },
                   ),
                 ),
@@ -1242,15 +2139,15 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
                     text: "Abandon",
                     variant: CyberButtonVariant.outline,
                     icon: LucideIcons.xCircle,
-                    onPressed: () {
-                      if (session != null) {
-                        ref.read(userProvider.notifier).abandonMission(session.id);
-                      }
-                      setState(() {
-                        _selectedMissionId = "";
-                        _customSessionController.clear();
-                      });
-                    },
+                    onPressed: session == null
+                        ? null
+                        : () {
+                            if (locked) {
+                              showControlsLockedToast();
+                              return;
+                            }
+                            unawaited(_abandonMissionWithUndo(session));
+                          },
                   ),
                 ),
               ],
@@ -1260,16 +2157,22 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
     }
 
     if (isPaused) {
+       final locked = settings.lockControls;
        return Column(
          children: [
            Row(
              children: [
                Expanded(
                  child: CyberButton(
-                   text: "Continue",
+                  text: "Resume",
                    variant: CyberButtonVariant.primary,
                    icon: LucideIcons.play,
                    onPressed: () {
+                     if (locked) {
+                       showControlsLockedToast();
+                       return;
+                     }
+                     unawaited(HapticsService.playStart(enabled: hapticsEnabled));
                      ref.read(userProvider.notifier).startFocus(_selectedMissionId);
                    },
                  ),
@@ -1281,12 +2184,21 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
                    variant: CyberButtonVariant.outline,
                    icon: _selectedMissionId.startsWith("custom-") ? LucideIcons.square : LucideIcons.xCircle,
                    onPressed: () {
+                     if (locked) {
+                       showControlsLockedToast();
+                       return;
+                     }
                      if (session != null) {
                        if (_selectedMissionId.startsWith("custom-")) {
+                         unawaited(HapticsService.playComplete(enabled: hapticsEnabled));
                          final elapsed = _calculateElapsed(session);
-                         ref.read(userProvider.notifier).completeMission(session.id, elapsed);
+                         final log = ref.read(userProvider.notifier).completeMission(session.id, elapsed);
+                         if (log != null) {
+                           unawaited(_showSessionSummarySheet(log));
+                         }
                        } else {
-                         ref.read(userProvider.notifier).abandonMission(session.id);
+                         unawaited(_abandonMissionWithUndo(session));
+                         return;
                        }
                      }
                      setState(() {
@@ -1307,6 +2219,10 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
              onPressed: session == null
                  ? null
                  : () async {
+                     if (locked) {
+                       showControlsLockedToast();
+                       return;
+                     }
                      await _maybeOfferBreak(ref, session, force: true, issued: true);
                    },
            ),
@@ -1378,11 +2294,13 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
 
     void startSelectedOrCustom() {
       if (_selectedMissionId.isNotEmpty) {
+        unawaited(HapticsService.playStart(enabled: hapticsEnabled));
         ref.read(userProvider.notifier).startFocus(_selectedMissionId);
         return;
       }
       if (_customSessionController.text.isNotEmpty) {
         final customId = "custom-${const Uuid().v4()}";
+        unawaited(HapticsService.playStart(enabled: hapticsEnabled));
         ref.read(userProvider.notifier).startFocus(customId, heading: _customSessionController.text);
         setState(() {
           _selectedMissionId = customId;
@@ -1399,41 +2317,60 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
       );
     }
 
-    return Row(
+    Quest? selectedQuest;
+    try {
+      selectedQuest = ref.read(userProvider).quests.firstWhere((q) => q.id == _selectedMissionId);
+    } catch (_) {}
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Expanded(
-          child: CyberButton(
-            text: "Start Focus",
-            variant: CyberButtonVariant.primary,
-            icon: LucideIcons.play,
-            onPressed: startSelectedOrCustom,
-          ),
+        Row(
+          children: [
+            Expanded(
+              child: CyberButton(
+                text: "Start Focus",
+                variant: CyberButtonVariant.primary,
+                icon: LucideIcons.play,
+                onPressed: startSelectedOrCustom,
+              ),
+            ),
+            const SizedBox(width: 16),
+            Expanded(
+              child: CyberButton(
+                text: "Complete",
+                variant: CyberButtonVariant.outline,
+                icon: LucideIcons.check,
+                onPressed: () async {
+                  final ok = await confirmCompleteWithoutStarting();
+                  if (!ok) return;
+
+                  unawaited(HapticsService.playComplete(enabled: hapticsEnabled));
+                  final success = ref.read(userProvider.notifier).completeQuestWithoutStarting(_selectedMissionId);
+                  if (!success) {
+                    if (!mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Can\'t complete while this mission is running/paused.')),
+                    );
+                    return;
+                  }
+
+                  setState(() {
+                    _selectedMissionId = "";
+                    _customSessionController.clear();
+                  });
+                },
+              ),
+            ),
+          ],
         ),
-        const SizedBox(width: 16),
-        Expanded(
-          child: CyberButton(
-            text: "Complete",
-            variant: CyberButtonVariant.outline,
-            icon: LucideIcons.check,
-            onPressed: () async {
-              final ok = await confirmCompleteWithoutStarting();
-              if (!ok) return;
-
-              final success = ref.read(userProvider.notifier).completeQuestWithoutStarting(_selectedMissionId);
-              if (!success) {
-                if (!mounted) return;
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Can\'t complete while this mission is running/paused.')),
-                );
-                return;
-              }
-
-              setState(() {
-                _selectedMissionId = "";
-                _customSessionController.clear();
-              });
-            },
-          ),
+        const SizedBox(height: 12),
+        CyberButton(
+          text: 'AI Preflight',
+          fullWidth: true,
+          variant: CyberButtonVariant.outline,
+          icon: LucideIcons.sparkles,
+          onPressed: selectedQuest == null ? null : () => _showAiPreflightForQuest(selectedQuest!),
         ),
       ],
     );
@@ -1462,14 +2399,16 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
     final history = List<FocusSessionLogEntry>.from(userStats.focus.history)
       ..sort((a, b) => b.endedAt.compareTo(a.endedAt));
 
+    final wellbeingLabel = 'Body ${userStats.wellbeing.bodyPct}% • Mind ${userStats.wellbeing.mindPct}%';
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const Text(
-          "RECENT FOCUS SESSIONS",
+          "Recent focus sessions",
           style: TextStyle(
             color: AppTheme.primary,
-            letterSpacing: 1.5,
+            letterSpacing: 0.6,
             fontWeight: FontWeight.bold,
           ),
         ),
@@ -1535,7 +2474,7 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
                           Text(duration, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
                           const SizedBox(height: 2),
                           Text(
-                            "+${h.earnedExp} XP",
+                            wellbeingLabel,
                             style: const TextStyle(color: AppTheme.primary, fontSize: 12, fontWeight: FontWeight.w600),
                           ),
                         ],
@@ -1550,11 +2489,146 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
     );
   }
 
+  String _missionTitleForSession(FocusOpenSession session) {
+    final heading = (session.heading ?? '').trim();
+    if (heading.isNotEmpty) return heading;
+
+    try {
+      return ref.read(userProvider).quests.firstWhere((q) => q.id == session.questId).title;
+    } catch (_) {
+      return 'Mission';
+    }
+  }
+
+  Future<bool> _confirmAbandonMission(
+    BuildContext context, {
+    required String missionTitle,
+    String? ownedByDeviceLabel,
+  }) async {
+    final who = (ownedByDeviceLabel ?? '').trim();
+    final hasWho = who.isNotEmpty;
+
+    final res = await showDialog<bool>(
+      context: context,
+      barrierDismissible: true,
+      builder: (context) {
+        return AlertDialog(
+          backgroundColor: AppTheme.cardBg,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+            side: const BorderSide(color: AppTheme.borderColor),
+          ),
+          title: const Text(
+            'Abandon mission?',
+            style: TextStyle(color: AppTheme.primary, fontWeight: FontWeight.bold),
+          ),
+          content: Text(
+            'End the current focus session for “$missionTitle”.\n\n'
+            'You can undo this for a short time.'
+            '${hasWho ? "\n\nNote: this session is running on $who." : ""}',
+            style: const TextStyle(color: AppTheme.textPrimary, height: 1.35),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('Cancel', style: TextStyle(color: AppTheme.textSecondary)),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.red,
+                foregroundColor: Colors.white,
+              ),
+              child: const Text('Abandon'),
+            ),
+          ],
+        );
+      },
+    );
+
+    return res ?? false;
+  }
+
+  Future<void> _abandonMissionWithUndo(FocusOpenSession session) async {
+    final title = _missionTitleForSession(session);
+    final ok = await _confirmAbandonMission(
+      context,
+      missionTitle: title,
+      ownedByDeviceLabel: session.deviceLabel,
+    );
+    if (!mounted) return;
+    if (!ok) return;
+
+    final before = session;
+    final beforeActiveId = ref.read(userProvider).focus.activeSessionId;
+    ref.read(userProvider.notifier).abandonMission(before.id);
+
+    setState(() {
+      _selectedMissionId = "";
+      _customSessionController.clear();
+    });
+
+    AppToast.show(
+      context,
+      message: 'Mission abandoned.',
+      actionLabel: 'Undo',
+      onAction: () {
+        ref.read(userProvider.notifier).restoreOpenSession(
+              before,
+              activeSessionId: beforeActiveId,
+            );
+        setState(() {
+          _selectedMissionId = before.questId;
+        });
+      },
+      duration: const Duration(seconds: 8),
+    );
+  }
+
   String _timeOfDay(DateTime dt) {
     final h = dt.hour % 12 == 0 ? 12 : dt.hour % 12;
     final m = dt.minute.toString().padLeft(2, '0');
     final suffix = dt.hour >= 12 ? 'pm' : 'am';
     return "$h:$m $suffix";
+  }
+}
+
+class _SummaryKpi extends StatelessWidget {
+  final String label;
+  final String value;
+
+  const _SummaryKpi({
+    required this.label,
+    required this.value,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: const TextStyle(
+            color: AppTheme.textSecondary,
+            fontSize: 11,
+            letterSpacing: 0.6,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          value,
+          style: const TextStyle(
+            color: AppTheme.textPrimary,
+            fontSize: 18,
+            fontWeight: FontWeight.w800,
+          ),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+      ],
+    );
   }
 }
 
@@ -1623,16 +2697,20 @@ class _FlipColon extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+
     return SizedBox(
       height: height,
       child: Center(
         child: Text(
           ':',
           style: TextStyle(
-            color: AppTheme.textSecondary.withOpacity(0.95),
+            color: AppTheme.textSecondary.withValues(alpha: 0.95),
             fontSize: height * 0.55,
             fontWeight: FontWeight.w800,
-            fontFeatures: const [FontFeature.tabularFigures()],
+            fontFamily: (t.displayMedium ?? const TextStyle()).fontFamily,
+            fontFamilyFallback: (t.displayMedium ?? const TextStyle()).fontFamilyFallback,
+            fontFeatures: AppTheme.tabularFigures(const TextStyle()).fontFeatures,
           ),
         ),
       ),
@@ -1733,9 +2811,10 @@ class _FlipDigitFace extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
     final bg = AppTheme.cardBg;
-    final border = AppTheme.primary.withOpacity(0.35);
-    final divider = AppTheme.borderColor.withOpacity(0.35);
+    final border = AppTheme.primary.withValues(alpha: 0.35);
+    final divider = AppTheme.borderColor.withValues(alpha: 0.35);
 
     return Container(
       decoration: BoxDecoration(
@@ -1744,7 +2823,7 @@ class _FlipDigitFace extends StatelessWidget {
         border: Border.all(color: border),
         boxShadow: [
           BoxShadow(
-            color: AppTheme.primary.withOpacity(0.08),
+            color: AppTheme.primary.withValues(alpha: 0.08),
             blurRadius: 10,
             offset: const Offset(0, 4),
           ),
@@ -1771,7 +2850,9 @@ class _FlipDigitFace extends StatelessWidget {
                 height: 1.0,
                 fontWeight: FontWeight.w900,
                 color: AppTheme.textPrimary,
-                fontFeatures: const [FontFeature.tabularFigures()],
+                fontFamily: (t.displayLarge ?? const TextStyle()).fontFamily,
+                fontFamilyFallback: (t.displayLarge ?? const TextStyle()).fontFamilyFallback,
+                fontFeatures: AppTheme.tabularFigures(const TextStyle()).fontFeatures,
               ),
             ),
           ),

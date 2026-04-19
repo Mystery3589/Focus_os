@@ -45,6 +45,11 @@ class SkillGoal {
   final List<SkillMission> missions;
   final int level;
   final int exp;
+  /// User-configured target focus minutes per week for this skill.
+  ///
+  /// - 0 means “no target set”.
+  /// - Stored on the skill (not derived) so it syncs across devices.
+  final int weeklyTargetMinutes;
 
   SkillGoal({
     required this.id,
@@ -53,6 +58,7 @@ class SkillGoal {
     required this.missions,
     required this.level,
     required this.exp,
+    this.weeklyTargetMinutes = 0,
   });
 
   /// XP required to reach the next skill level.
@@ -76,6 +82,9 @@ class SkillGoal {
           .toList(),
       level: json['level'] ?? 1,
       exp: json['exp'] ?? 0,
+      weeklyTargetMinutes: (json['weeklyTargetMinutes'] is num)
+          ? (json['weeklyTargetMinutes'] as num).toInt()
+          : (json['weeklyTargetMinutes'] ?? 0),
     );
   }
 
@@ -87,6 +96,7 @@ class SkillGoal {
       'missions': missions.map((m) => m.toJson()).toList(),
       'level': level,
       'exp': exp,
+      'weeklyTargetMinutes': weeklyTargetMinutes,
     };
   }
 
@@ -97,6 +107,7 @@ class SkillGoal {
     List<SkillMission>? missions,
     int? level,
     int? exp,
+    int? weeklyTargetMinutes,
   }) {
     return SkillGoal(
       id: id ?? this.id,
@@ -105,6 +116,7 @@ class SkillGoal {
       missions: missions ?? this.missions,
       level: level ?? this.level,
       exp: exp ?? this.exp,
+      weeklyTargetMinutes: weeklyTargetMinutes ?? this.weeklyTargetMinutes,
     );
   }
 }

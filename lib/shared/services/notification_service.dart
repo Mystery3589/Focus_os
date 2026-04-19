@@ -269,6 +269,53 @@ class NotificationService {
     }
   }
 
+  Future<void> scheduleHabitReminder({
+    required String habitId,
+    required String title,
+    required DateTime when,
+  }) async {
+    try {
+      await ensureInitialized();
+      if (!_initialized) return;
+
+      final scheduleAt = tz.TZDateTime.from(when, tz.local);
+      if (scheduleAt.isBefore(tz.TZDateTime.now(tz.local))) return;
+
+      final id = _idForKey('habit:$habitId');
+
+      final androidDetails = AndroidNotificationDetails(
+        'habit_reminders',
+        'Habit reminders',
+        channelDescription: 'Reminders to keep your habits on track',
+        importance: Importance.defaultImportance,
+        priority: Priority.defaultPriority,
+      );
+
+      await _plugin.zonedSchedule(
+        id,
+        'Habit reminder',
+        title,
+        scheduleAt,
+        NotificationDetails(android: androidDetails),
+        androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
+        uiLocalNotificationDateInterpretation: UILocalNotificationDateInterpretation.absoluteTime,
+        matchDateTimeComponents: null,
+      );
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  Future<void> cancelHabitReminder(String habitId) async {
+    try {
+      await ensureInitialized();
+      if (!_initialized) return;
+      await _plugin.cancel(_idForKey('habit:$habitId'));
+    } catch (_) {
+      // ignore
+    }
+  }
+
   /// Helper used by UI to create consistent durations.
   Duration pausedReminderDelayMinutes(int minutes) {
     return Duration(minutes: max(1, minutes));

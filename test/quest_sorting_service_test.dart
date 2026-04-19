@@ -9,10 +9,12 @@ Quest _q({
   required String title,
   String difficulty = 'B',
   String priority = 'B',
+  String? domain,
   int? dueDateMs,
   int? expectedMinutes,
   String? frequency,
   int createdAt = 0,
+  bool active = true,
   bool completed = false,
   int? completedAt,
 }) {
@@ -27,8 +29,9 @@ Quest _q({
     expiry: '',
     expReward: 0,
     statPointsReward: 0,
-    active: false,
+    active: active,
     completed: completed,
+    domain: domain,
     dueDateMs: dueDateMs,
     expectedMinutes: expectedMinutes,
     frequency: frequency,
@@ -150,5 +153,69 @@ void main() {
     );
 
     expect(filtered.map((q) => q.id).toList(), ['w1']);
+  });
+
+  test('domain filter: body only', () {
+    final quests = <Quest>[
+      _q(id: 'b1', title: 'Workout', domain: 'body', createdAt: 1),
+      _q(id: 'm1', title: 'Read', domain: 'mind', createdAt: 2),
+      _q(id: 'u1', title: 'Unassigned', domain: null, createdAt: 3),
+    ];
+
+    final filtered = filterAndSortQuests(
+      quests: quests,
+      isCompleted: false,
+      openSessions: const <FocusOpenSession>[],
+      sortRules: const [QuestSortRule('latest', false)],
+      domainFilter: 'body',
+    );
+
+    expect(filtered.map((q) => q.id).toList(), ['b1']);
+  });
+
+  test('quick filter: highPriorityOnly keeps A/S and legacy High', () {
+    final quests = <Quest>[
+      _q(id: 's', title: 'S', priority: 'S', createdAt: 1),
+      _q(id: 'a', title: 'A', priority: 'A', createdAt: 2),
+      _q(id: 'b', title: 'B', priority: 'B', createdAt: 3),
+      _q(id: 'high', title: 'High', priority: 'High', createdAt: 4),
+      _q(id: 'low', title: 'Low', priority: 'Low', createdAt: 5),
+    ];
+
+    final filtered = filterAndSortQuests(
+      quests: quests,
+      isCompleted: false,
+      openSessions: const <FocusOpenSession>[],
+      sortRules: const [QuestSortRule('latest', false)],
+      highPriorityOnly: true,
+    );
+
+    // With latest-desc sort, we expect items ordered by createdAt desc.
+    expect(filtered.map((q) => q.id).toList(), ['high', 'a', 's']);
+  });
+
+  test('quick filter: dueOnly includes due today and overdue (deterministic nowMs)', () {
+    // Fixed "now" at 2026-01-10 12:00:00 local.
+    final now = DateTime(2026, 1, 10, 12, 0, 0).millisecondsSinceEpoch;
+    final endOfToday = DateTime(2026, 1, 10, 23, 59, 59, 999).millisecondsSinceEpoch;
+
+    final quests = <Quest>[
+      _q(id: 'no_due', title: 'No due', dueDateMs: null, createdAt: 1),
+      _q(id: 'overdue', title: 'Overdue', dueDateMs: endOfToday - 86400000, createdAt: 2),
+      _q(id: 'today', title: 'Today', dueDateMs: endOfToday, createdAt: 3),
+      _q(id: 'future', title: 'Future', dueDateMs: endOfToday + 1, createdAt: 4),
+    ];
+
+    final filtered = filterAndSortQuests(
+      quests: quests,
+      isCompleted: false,
+      openSessions: const <FocusOpenSession>[],
+      sortRules: const [QuestSortRule('latest', false)],
+      nowMs: now,
+      dueOnly: true,
+    );
+
+    // Include overdue + today, exclude null + future (strictly after end-of-today).
+    expect(filtered.map((q) => q.id).toList(), ['today', 'overdue']);
   });
 }

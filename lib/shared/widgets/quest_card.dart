@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons/lucide_icons.dart';
 import '../../config/theme.dart';
 import 'cyber_card.dart';
+import 'cyber_icon_button.dart';
 import 'cyber_progress.dart';
 
 class QuestCard extends StatelessWidget {
@@ -14,17 +15,24 @@ class QuestCard extends StatelessWidget {
   final String? statusLabel; // "RUNNING", "PAUSED"...
   final Color? statusColor;
   final VoidCallback? onComplete;
+  final VoidCallback? onLongPress;
+  final VoidCallback? onDetails;
   final VoidCallback? onEdit;
   final VoidCallback? onDelete;
   final VoidCallback? onStart;
+  final VoidCallback? onPlanSession;
   final VoidCallback? onAbandon;
   final VoidCallback? onCompleteWithoutStarting;
   final VoidCallback? onAddSubMission;
   final String startLabel;
   final IconData startIcon;
+  final String planSessionLabel;
+  final IconData planSessionIcon;
   final bool showOverdue;
   final String? overdueLabel;
   final String completeWithoutStartingLabel;
+  final bool selectionMode;
+  final bool selected;
 
   const QuestCard({
     super.key,
@@ -36,17 +44,24 @@ class QuestCard extends StatelessWidget {
     this.statusLabel,
     this.statusColor,
     this.onComplete,
+    this.onLongPress,
+    this.onDetails,
     this.onEdit,
     this.onDelete,
     this.onStart,
+    this.onPlanSession,
     this.onAbandon,
     this.onCompleteWithoutStarting,
     this.onAddSubMission,
     this.startLabel = 'Start',
     this.startIcon = LucideIcons.play,
+    this.planSessionLabel = 'Plan session',
+    this.planSessionIcon = LucideIcons.scrollText,
     this.showOverdue = false,
     this.overdueLabel,
     this.completeWithoutStartingLabel = 'Complete',
+    this.selectionMode = false,
+    this.selected = false,
   });
 
   Color get _difficultyColor {
@@ -66,9 +81,18 @@ class QuestCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final compact = Theme.of(context).extension<AppUiDensity>()?.compact ?? false;
+    final cardPadding = compact ? AppTheme.cardPaddingDense : AppTheme.cardPaddingStandard;
+
+    final variant = (selectionMode && selected) ? CyberCardVariant.hero : CyberCardVariant.standard;
+    final showAccents = selectionMode && selected;
+
     return CyberCard(
-      padding: const EdgeInsets.all(16.0),
+      padding: cardPadding,
       onTap: onComplete,
+      onLongPress: onLongPress,
+      variant: variant,
+      showCornerAccents: showAccents,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -82,16 +106,16 @@ class QuestCard extends StatelessWidget {
                   children: [
                     Text(
                       title,
-                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                      style: TextStyle(fontSize: compact ? 15.5 : 16, fontWeight: FontWeight.bold),
                     ),
                     if (statusLabel != null) ...[
-                      const SizedBox(height: 6),
+                      SizedBox(height: compact ? 4 : 6),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                         decoration: BoxDecoration(
-                          color: (statusColor ?? AppTheme.primary).withOpacity(0.12),
+                          color: (statusColor ?? AppTheme.primary).withValues(alpha: 0.12),
                           borderRadius: BorderRadius.circular(999),
-                          border: Border.all(color: (statusColor ?? AppTheme.primary).withOpacity(0.6)),
+                          border: Border.all(color: (statusColor ?? AppTheme.primary).withValues(alpha: 0.6)),
                         ),
                         child: Text(
                           statusLabel!,
@@ -111,6 +135,15 @@ class QuestCard extends StatelessWidget {
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  if (selectionMode)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8.0),
+                      child: Icon(
+                        selected ? LucideIcons.checkCircle2 : LucideIcons.circle,
+                        size: 16,
+                        color: selected ? AppTheme.primary : AppTheme.textSecondary,
+                      ),
+                    ),
                   if (showOverdue)
                     Padding(
                       padding: const EdgeInsets.only(right: 8.0),
@@ -123,33 +156,46 @@ class QuestCard extends StatelessWidget {
                         ),
                       ),
                     ),
+                  if (onDetails != null) ...[
+                    CyberIconButton.icon(
+                      iconData: LucideIcons.info,
+                      tooltip: 'Details',
+                      iconSize: 16,
+                      size: 32,
+                      padding: const EdgeInsets.all(6),
+                      onPressed: onDetails,
+                    ),
+                    const SizedBox(width: 8),
+                  ],
                   if (onEdit != null)
-                    IconButton(
-                      icon: const Icon(LucideIcons.edit, size: 16, color: AppTheme.textSecondary),
+                    CyberIconButton.icon(
+                      iconData: LucideIcons.edit,
+                      tooltip: 'Edit',
+                      iconSize: 16,
+                      size: 32,
+                      padding: const EdgeInsets.all(6),
                       onPressed: onEdit,
-                      visualDensity: VisualDensity.compact,
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(),
                     ),
                   if (onAddSubMission != null) ...[
                     const SizedBox(width: 8),
-                    IconButton(
+                    CyberIconButton.icon(
+                      iconData: LucideIcons.plusCircle,
                       tooltip: 'Add sub-mission',
-                      icon: const Icon(LucideIcons.plusCircle, size: 16, color: AppTheme.textSecondary),
+                      iconSize: 16,
+                      size: 32,
+                      padding: const EdgeInsets.all(6),
                       onPressed: onAddSubMission,
-                      visualDensity: VisualDensity.compact,
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(),
                     ),
                   ],
                   const SizedBox(width: 8),
                   if (onDelete != null)
-                    IconButton(
-                      icon: const Icon(LucideIcons.trash2, size: 16, color: AppTheme.textSecondary),
+                    CyberIconButton.icon(
+                      iconData: LucideIcons.trash2,
+                      tooltip: 'Delete',
+                      iconSize: 16,
+                      size: 32,
+                      padding: const EdgeInsets.all(6),
                       onPressed: onDelete,
-                      visualDensity: VisualDensity.compact,
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(),
                     ),
                   const SizedBox(width: 8),
                   Container(
@@ -174,14 +220,14 @@ class QuestCard extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 8),
+          SizedBox(height: compact ? 6 : 8),
           Text(
             description,
             style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12),
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
           ),
-          const SizedBox(height: 16),
+          SizedBox(height: compact ? 12 : 16),
           
           // Progress
           Row(
@@ -197,15 +243,15 @@ class QuestCard extends StatelessWidget {
             height: 8,
           ),
           
-          const SizedBox(height: 8),
+          SizedBox(height: compact ? 6 : 8),
           Row(
             children: [
                const Text("Reward: ", style: TextStyle(color: AppTheme.textSecondary, fontSize: 12)),
                Text(reward, style: const TextStyle(color: AppTheme.primary, fontSize: 12)),
             ],
           ),
-          if (onStart != null || onAbandon != null) ...[
-            const SizedBox(height: 12),
+          if (onStart != null || onPlanSession != null || onAbandon != null) ...[
+            SizedBox(height: compact ? 10 : 12),
             Row(
               children: [
                 if (onStart != null)
@@ -217,11 +263,25 @@ class QuestCard extends StatelessWidget {
                       style: ElevatedButton.styleFrom(
                         backgroundColor: AppTheme.primary,
                         foregroundColor: Colors.black,
-                        padding: const EdgeInsets.symmetric(vertical: 10),
+                        padding: EdgeInsets.symmetric(vertical: compact ? 8 : 10),
                       ),
                     ),
                   ),
-                if (onStart != null && onAbandon != null) const SizedBox(width: 12),
+                if (onStart != null && onPlanSession != null) const SizedBox(width: 12),
+                if (onPlanSession != null)
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: onPlanSession,
+                      icon: Icon(planSessionIcon, size: 14),
+                      label: Text(planSessionLabel),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppTheme.textSecondary,
+                        side: const BorderSide(color: AppTheme.borderColor),
+                        padding: EdgeInsets.symmetric(vertical: compact ? 8 : 10),
+                      ),
+                    ),
+                  ),
+                if ((onStart != null || onPlanSession != null) && onAbandon != null) const SizedBox(width: 12),
                 if (onAbandon != null)
                   Expanded(
                     child: OutlinedButton.icon(
@@ -231,7 +291,7 @@ class QuestCard extends StatelessWidget {
                       style: OutlinedButton.styleFrom(
                         foregroundColor: AppTheme.textSecondary,
                         side: const BorderSide(color: AppTheme.borderColor),
-                        padding: const EdgeInsets.symmetric(vertical: 10),
+                        padding: EdgeInsets.symmetric(vertical: compact ? 8 : 10),
                       ),
                     ),
                   ),
@@ -240,7 +300,7 @@ class QuestCard extends StatelessWidget {
           ],
 
           if (onCompleteWithoutStarting != null) ...[
-            const SizedBox(height: 10),
+            SizedBox(height: compact ? 8 : 10),
             OutlinedButton.icon(
               onPressed: onCompleteWithoutStarting,
               icon: const Icon(LucideIcons.check, size: 14),
@@ -248,7 +308,7 @@ class QuestCard extends StatelessWidget {
               style: OutlinedButton.styleFrom(
                 foregroundColor: AppTheme.textSecondary,
                 side: const BorderSide(color: AppTheme.borderColor),
-                padding: const EdgeInsets.symmetric(vertical: 10),
+                padding: EdgeInsets.symmetric(vertical: compact ? 8 : 10),
               ),
             ),
           ],

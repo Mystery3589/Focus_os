@@ -2,21 +2,29 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import '../features/dashboard/dashboard_screen.dart';
 import '../features/quests/quests_screen.dart';
-import '../features/equipment/equipment_screen.dart';
-import '../features/inventory/inventory_screen.dart';
+import '../features/quests/mission_analytics_screen.dart';
 import '../features/focus/focus_screen.dart';
 import '../features/analytics/analytics_screen.dart';
 import '../features/settings/settings_screen.dart';
 import '../features/settings/profile_screen.dart';
 import '../features/settings/instructions_screen.dart';
 import '../features/settings/cloud_sync_screen.dart';
+import '../features/settings/audit_log_screen.dart';
+import '../features/settings/runtime_env_editor_screen.dart';
+import '../features/settings/display_settings_screen.dart';
+import '../features/settings/distraction_controls_screen.dart';
+import '../features/settings/app_data_screen.dart';
+import '../features/settings/diary_privacy_screen.dart';
 import '../features/skills/skills_screen.dart';
-import '../features/combat/combat_screen.dart';
 import '../features/calendar/calendar_screen.dart';
 import '../features/habits/habits_screen.dart';
 import '../features/habits/habit_analytics_screen.dart';
 import '../features/ai_inbox/ai_inbox_screen.dart';
 import '../features/stats/stat_allocation_screen.dart';
+import '../features/doctrine/doctrine_screen.dart';
+import '../features/notes/notes_screen.dart';
+import '../features/diary/diary_screen.dart';
+import '../features/achievements/achievements_screen.dart';
 import '../shared/widgets/app_shell.dart';
 
 CustomTransitionPage<void> _fadeSlidePage(GoRouterState state, Widget child) {
@@ -73,15 +81,28 @@ final router = GoRouter(
         ),
         GoRoute(
           path: '/quests',
-          pageBuilder: (context, state) => _fadeSlidePage(state, const QuestsScreen()),
+          pageBuilder: (context, state) {
+            final domain = state.uri.queryParameters['domain'];
+            // Accept only known values; anything else falls back to default behavior.
+            final normalized = domain?.trim().toLowerCase();
+            final allowed = normalized == null || normalized == 'all' || normalized == 'body' || normalized == 'mind';
+            return _fadeSlidePage(
+              state,
+              QuestsScreen(initialDomain: allowed ? normalized : null),
+            );
+          },
+        ),
+        GoRoute(
+          path: '/quests/analytics',
+          pageBuilder: (context, state) => _fadeSlidePage(state, const MissionAnalyticsScreen()),
         ),
         GoRoute(
           path: '/equipment',
-          pageBuilder: (context, state) => _fadeSlidePage(state, const EquipmentScreen()),
+          redirect: (context, state) => '/',
         ),
         GoRoute(
           path: '/inventory',
-          pageBuilder: (context, state) => _fadeSlidePage(state, const InventoryScreen()),
+          redirect: (context, state) => '/',
         ),
         GoRoute(
           path: '/focus',
@@ -102,7 +123,10 @@ final router = GoRouter(
         ),
         GoRoute(
           path: '/stats',
-          pageBuilder: (context, state) => _fadeSlidePage(state, const AnalyticsScreen()),
+          pageBuilder: (context, state) {
+            // Analytics is a single page; ignore any legacy tab query param.
+            return _fadeSlidePage(state, const AnalyticsScreen(embed: false));
+          },
         ),
         GoRoute(
           path: '/calendar',
@@ -116,9 +140,19 @@ final router = GoRouter(
           path: '/habits/analytics',
           pageBuilder: (context, state) => _fadeSlidePage(state, const HabitAnalyticsScreen()),
         ),
+        // Workout pages removed: keep legacy deep-links alive by redirecting.
+        GoRoute(
+          path: '/workout',
+          redirect: (context, state) => '/quests?domain=body',
+        ),
+        GoRoute(
+          path: '/workout/analytics',
+          redirect: (context, state) => '/stats',
+        ),
+        // Legacy RPG pages removed: keep deep-links alive by redirecting.
         GoRoute(
           path: '/combat',
-          pageBuilder: (context, state) => _fadeSlidePage(state, const CombatScreen()),
+          redirect: (context, state) => '/',
         ),
         GoRoute(
           path: '/skills',
@@ -141,8 +175,52 @@ final router = GoRouter(
           pageBuilder: (context, state) => _fadeSlidePage(state, const CloudSyncScreen()),
         ),
         GoRoute(
+          path: '/settings/audit-log',
+          pageBuilder: (context, state) => _fadeSlidePage(state, const AuditLogScreen()),
+        ),
+        GoRoute(
+          path: '/settings/env',
+          pageBuilder: (context, state) => _fadeSlidePage(state, const RuntimeEnvEditorScreen()),
+        ),
+        GoRoute(
+          path: '/settings/display',
+          pageBuilder: (context, state) => _fadeSlidePage(state, const DisplaySettingsScreen()),
+        ),
+        GoRoute(
+          path: '/settings/distractions',
+          pageBuilder: (context, state) => _fadeSlidePage(state, const DistractionControlsScreen()),
+        ),
+        GoRoute(
+          path: '/settings/app-data',
+          pageBuilder: (context, state) => _fadeSlidePage(state, const AppDataScreen()),
+        ),
+        GoRoute(
+          path: '/settings/diary-privacy',
+          pageBuilder: (context, state) => _fadeSlidePage(state, const DiaryPrivacyScreen()),
+        ),
+        GoRoute(
+          path: '/notes',
+          pageBuilder: (context, state) => _fadeSlidePage(state, const NotesScreen()),
+        ),
+        GoRoute(
+          path: '/diary',
+          pageBuilder: (context, state) => _fadeSlidePage(state, const DiaryScreen()),
+        ),
+        GoRoute(
+          path: '/achievements',
+          pageBuilder: (context, state) => _fadeSlidePage(state, const AchievementsScreen()),
+        ),
+        GoRoute(
+          path: '/fight-log',
+          redirect: (context, state) => '/',
+        ),
+        GoRoute(
           path: '/ai-inbox',
           pageBuilder: (context, state) => _fadeSlidePage(state, const AiInboxScreen()),
+        ),
+        GoRoute(
+          path: '/doctrine',
+          pageBuilder: (context, state) => _fadeSlidePage(state, const DoctrineScreen()),
         ),
         GoRoute(
           path: '/allocate-stats',

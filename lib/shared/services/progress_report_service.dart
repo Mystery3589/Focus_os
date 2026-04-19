@@ -264,10 +264,10 @@ class ProgressReportService {
       insights.add('Consistency is low ($pct%). Try aiming for a tiny daily minimum to build momentum.');
     }
 
-    // XP efficiency.
+    // Points efficiency.
     final xpPerMin = current.focusMinutes <= 0 ? 0.0 : current.earnedXp / max(1, current.focusMinutes);
     if (xpPerMin >= 2.0 && current.focusMinutes >= 20) {
-      insights.add('High XP/min (${xpPerMin.toStringAsFixed(1)}). You\'re picking high-value sessions.');
+      insights.add('High points/min (${xpPerMin.toStringAsFixed(1)}). You\'re picking high-value sessions.');
     }
 
     // Abandon signal.

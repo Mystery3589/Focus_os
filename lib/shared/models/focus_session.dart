@@ -43,12 +43,19 @@ class WhiteNoiseSettings {
   }
 
   factory WhiteNoiseSettings.fromJson(Map<String, dynamic> json) {
+    String sanitizePreset(dynamic v) {
+      final s = (v is String) ? v.trim().toLowerCase() : '';
+      if (s == 'thunder') return 'thunderstorm';
+      if (s == 'off' || s == 'rain' || s == 'thunderstorm' || s == 'custom') return s;
+      return 'thunderstorm';
+    }
+
     final rawVol = json['volume'];
     final vol = (rawVol is num ? rawVol.toDouble() : 0.45).clamp(0.0, 1.0);
     return WhiteNoiseSettings(
       enabled: json['enabled'] ?? false,
       // Default to thunderstorm if missing (new installs will feel consistent).
-      preset: json['preset'] ?? 'thunderstorm',
+      preset: sanitizePreset(json['preset']),
       volume: vol,
       customPath: json['customPath'],
     );
@@ -146,8 +153,110 @@ class BreakSettings {
   }
 }
 
+class AiDirectorSettings {
+  /// Baseline fatigue cap at level 1.
+  final int fatigueCapBase;
+
+  /// Fatigue cap increase per level.
+  final int fatigueCapPerLevel;
+
+  /// Upper bound for fatigue cap.
+  final int fatigueCapMax;
+
+  /// When enabled, break offers may appear while a focus session is running.
+  final bool allowBreakOffersDuringRunning;
+
+  /// Higher values make break offers more persistent/earlier when fatigued.
+  ///
+  /// Typical range: 0.5 (relaxed) - 2.0 (aggressive).
+  final double breakAggressiveness;
+
+  const AiDirectorSettings({
+    required this.fatigueCapBase,
+    required this.fatigueCapPerLevel,
+    required this.fatigueCapMax,
+    required this.allowBreakOffersDuringRunning,
+    required this.breakAggressiveness,
+  });
+
+  static AiDirectorSettings defaultSettings() {
+    return const AiDirectorSettings(
+      fatigueCapBase: 100,
+      fatigueCapPerLevel: 2,
+      fatigueCapMax: 200,
+      allowBreakOffersDuringRunning: true,
+      breakAggressiveness: 1.0,
+    );
+  }
+
+  AiDirectorSettings copyWith({
+    int? fatigueCapBase,
+    int? fatigueCapPerLevel,
+    int? fatigueCapMax,
+    bool? allowBreakOffersDuringRunning,
+    double? breakAggressiveness,
+  }) {
+    return AiDirectorSettings(
+      fatigueCapBase: fatigueCapBase ?? this.fatigueCapBase,
+      fatigueCapPerLevel: fatigueCapPerLevel ?? this.fatigueCapPerLevel,
+      fatigueCapMax: fatigueCapMax ?? this.fatigueCapMax,
+      allowBreakOffersDuringRunning: allowBreakOffersDuringRunning ?? this.allowBreakOffersDuringRunning,
+      breakAggressiveness: breakAggressiveness ?? this.breakAggressiveness,
+    );
+  }
+
+  factory AiDirectorSettings.fromJson(Map<String, dynamic> json) {
+    int asInt(dynamic v, int fallback) {
+      if (v is int) return v;
+      if (v is num) return v.toInt();
+      return fallback;
+    }
+
+    double asDouble(dynamic v, double fallback) {
+      if (v is double) return v;
+      if (v is int) return v.toDouble();
+      if (v is num) return v.toDouble();
+      return fallback;
+    }
+
+    final base = asInt(json['fatigueCapBase'], 100).clamp(10, 1000);
+    final per = asInt(json['fatigueCapPerLevel'], 2).clamp(0, 100);
+    final maxCap = asInt(json['fatigueCapMax'], 200).clamp(base, 2000);
+    final allowRunning = (json['allowBreakOffersDuringRunning'] ?? true) as bool;
+    final aggressiveness = asDouble(json['breakAggressiveness'], 1.0).clamp(0.5, 2.0);
+
+    return AiDirectorSettings(
+      fatigueCapBase: base,
+      fatigueCapPerLevel: per,
+      fatigueCapMax: maxCap,
+      allowBreakOffersDuringRunning: allowRunning,
+      breakAggressiveness: aggressiveness,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'fatigueCapBase': fatigueCapBase,
+      'fatigueCapPerLevel': fatigueCapPerLevel,
+      'fatigueCapMax': fatigueCapMax,
+      'allowBreakOffersDuringRunning': allowBreakOffersDuringRunning,
+      'breakAggressiveness': breakAggressiveness,
+    };
+  }
+}
+
 class FocusSettings {
   final String mode; // "pomodoro", "stopwatch"
+  /// Stores the last-used intent preset for Pomodoro configuration.
+  ///
+  /// Supported values:
+  /// - "deep_work"
+  /// - "study"
+  /// - "custom"
+  final String intentPreset;
+  /// When enabled, focus controls on the Focus screen can be locked to avoid
+  /// accidental taps while a session is running/paused.
+  final bool lockControls;
   /// "normal" | "flip"
   final String clockStyle;
   /// When using the Flip clock style, play a short tick/click each second.
@@ -157,9 +266,12 @@ class FocusSettings {
   final NotificationSettings notifications;
   final WhiteNoiseSettings whiteNoise;
   final BreakSettings breaks;
+  final AiDirectorSettings aiDirector;
 
   FocusSettings({
     required this.mode,
+    required this.intentPreset,
+    required this.lockControls,
     required this.clockStyle,
     required this.flipClockSoundEnabled,
     required this.pomodoro,
@@ -167,10 +279,13 @@ class FocusSettings {
     required this.notifications,
     required this.whiteNoise,
     required this.breaks,
+    required this.aiDirector,
   });
 
   FocusSettings copyWith({
     String? mode,
+    String? intentPreset,
+    bool? lockControls,
     String? clockStyle,
     bool? flipClockSoundEnabled,
     PomodoroSettings? pomodoro,
@@ -178,9 +293,12 @@ class FocusSettings {
     NotificationSettings? notifications,
     WhiteNoiseSettings? whiteNoise,
     BreakSettings? breaks,
+    AiDirectorSettings? aiDirector,
   }) {
     return FocusSettings(
       mode: mode ?? this.mode,
+      intentPreset: intentPreset ?? this.intentPreset,
+      lockControls: lockControls ?? this.lockControls,
       clockStyle: clockStyle ?? this.clockStyle,
       flipClockSoundEnabled: flipClockSoundEnabled ?? this.flipClockSoundEnabled,
       pomodoro: pomodoro ?? this.pomodoro,
@@ -188,12 +306,21 @@ class FocusSettings {
       notifications: notifications ?? this.notifications,
       whiteNoise: whiteNoise ?? this.whiteNoise,
       breaks: breaks ?? this.breaks,
+      aiDirector: aiDirector ?? this.aiDirector,
     );
   }
 
   factory FocusSettings.fromJson(Map<String, dynamic> json) {
+    String normalizePreset(dynamic v) {
+      final s = (v is String) ? v.trim().toLowerCase() : '';
+      if (s == 'deep_work' || s == 'study' || s == 'custom') return s;
+      return 'study';
+    }
+
     return FocusSettings(
       mode: json['mode'] ?? 'pomodoro',
+      intentPreset: normalizePreset(json['intentPreset']),
+      lockControls: json['lockControls'] ?? false,
       clockStyle: json['clockStyle'] ?? 'normal',
       flipClockSoundEnabled: json['flipClockSoundEnabled'] ?? false,
       pomodoro: PomodoroSettings.fromJson(json['pomodoro'] ?? {}),
@@ -203,12 +330,17 @@ class FocusSettings {
           ? WhiteNoiseSettings.fromJson(json['whiteNoise'] ?? {})
           : WhiteNoiseSettings.defaultSettings(),
       breaks: json['breaks'] != null ? BreakSettings.fromJson(json['breaks'] ?? {}) : BreakSettings.defaultSettings(),
+      aiDirector: json['aiDirector'] != null
+          ? AiDirectorSettings.fromJson(Map<String, dynamic>.from(json['aiDirector'] as Map))
+          : AiDirectorSettings.defaultSettings(),
     );
   }
 
   Map<String, dynamic> toJson() {
     return {
       'mode': mode,
+      'intentPreset': intentPreset,
+      'lockControls': lockControls,
       'clockStyle': clockStyle,
       'flipClockSoundEnabled': flipClockSoundEnabled,
       'pomodoro': pomodoro.toJson(),
@@ -216,6 +348,7 @@ class FocusSettings {
       'notifications': notifications.toJson(),
       'whiteNoise': whiteNoise.toJson(),
       'breaks': breaks.toJson(),
+      'aiDirector': aiDirector.toJson(),
     };
   }
   
@@ -223,6 +356,8 @@ class FocusSettings {
   static FocusSettings defaultSettings() {
     return FocusSettings(
       mode: 'pomodoro',
+      intentPreset: 'study',
+      lockControls: false,
       clockStyle: 'normal',
       flipClockSoundEnabled: false,
       pomodoro: PomodoroSettings(focusMinutes: 25, breakMinutes: 5),
@@ -230,6 +365,7 @@ class FocusSettings {
       notifications: NotificationSettings.defaultSettings(),
       whiteNoise: WhiteNoiseSettings.defaultSettings(),
       breaks: BreakSettings.defaultSettings(),
+      aiDirector: AiDirectorSettings.defaultSettings(),
     );
   }
 }
@@ -242,6 +378,8 @@ class NotificationSettings {
   final int dueDateReminderHour; // 0-23
   final bool eventReminder;
   final int eventReminderHour; // 0-23
+  final bool habitReminder;
+  final int habitReminderHour; // 0-23
 
   const NotificationSettings({
     required this.enabled,
@@ -251,6 +389,8 @@ class NotificationSettings {
     required this.dueDateReminderHour,
     required this.eventReminder,
     required this.eventReminderHour,
+    required this.habitReminder,
+    required this.habitReminderHour,
   });
 
   static NotificationSettings defaultSettings() {
@@ -262,6 +402,8 @@ class NotificationSettings {
       dueDateReminderHour: 9,
       eventReminder: false,
       eventReminderHour: 9,
+      habitReminder: false,
+      habitReminderHour: 20,
     );
   }
 
@@ -273,6 +415,8 @@ class NotificationSettings {
     int? dueDateReminderHour,
     bool? eventReminder,
     int? eventReminderHour,
+    bool? habitReminder,
+    int? habitReminderHour,
   }) {
     return NotificationSettings(
       enabled: enabled ?? this.enabled,
@@ -282,18 +426,28 @@ class NotificationSettings {
       dueDateReminderHour: dueDateReminderHour ?? this.dueDateReminderHour,
       eventReminder: eventReminder ?? this.eventReminder,
       eventReminderHour: eventReminderHour ?? this.eventReminderHour,
+      habitReminder: habitReminder ?? this.habitReminder,
+      habitReminderHour: habitReminderHour ?? this.habitReminderHour,
     );
   }
 
   factory NotificationSettings.fromJson(Map<String, dynamic> json) {
+    int asInt(dynamic v, int fallback) {
+      if (v is int) return v;
+      if (v is num) return v.toInt();
+      return fallback;
+    }
+
     return NotificationSettings(
       enabled: json['enabled'] ?? false,
       pausedMissionReminder: json['pausedMissionReminder'] ?? true,
-      pausedMissionReminderMinutes: json['pausedMissionReminderMinutes'] ?? 30,
+      pausedMissionReminderMinutes: asInt(json['pausedMissionReminderMinutes'], 30).clamp(1, 24 * 60),
       dueDateReminder: json['dueDateReminder'] ?? true,
-      dueDateReminderHour: json['dueDateReminderHour'] ?? 9,
+      dueDateReminderHour: asInt(json['dueDateReminderHour'], 9).clamp(0, 23),
       eventReminder: json['eventReminder'] ?? false,
-      eventReminderHour: json['eventReminderHour'] ?? 9,
+      eventReminderHour: asInt(json['eventReminderHour'], 9).clamp(0, 23),
+      habitReminder: json['habitReminder'] ?? false,
+      habitReminderHour: asInt(json['habitReminderHour'], 20).clamp(0, 23),
     );
   }
 
@@ -306,6 +460,8 @@ class NotificationSettings {
       'dueDateReminderHour': dueDateReminderHour,
       'eventReminder': eventReminder,
       'eventReminderHour': eventReminderHour,
+      'habitReminder': habitReminder,
+      'habitReminderHour': habitReminderHour,
     };
   }
 }
@@ -380,6 +536,33 @@ class FocusSegment {
   }
 }
 
+class DistractionNote {
+  final int atMs;
+  final String text;
+
+  const DistractionNote({required this.atMs, required this.text});
+
+  factory DistractionNote.fromJson(Map<String, dynamic> json) {
+    int asInt(dynamic v, int fallback) {
+      if (v is int) return v;
+      if (v is num) return v.toInt();
+      return fallback;
+    }
+
+    final at = asInt(json['atMs'], 0);
+    final raw = json['text'];
+    final t = raw is String ? raw : '';
+    return DistractionNote(atMs: at, text: t);
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'atMs': atMs,
+      'text': text,
+    };
+  }
+}
+
 class FocusOpenSession {
   final String id;
   final String questId;
@@ -387,6 +570,12 @@ class FocusOpenSession {
   final int createdAt;
   final String status; // "running", "paused", "abandoned"
   final List<FocusSegment> segments;
+
+  /// Distraction notes captured during this open session.
+  ///
+  /// Stored locally (and sync-safe via user stats serialization). This is a
+  /// lightweight MVP: primarily for quick capture during focus.
+  final List<DistractionNote> distractions;
 
   /// Which device currently “owns” the running session.
   ///
@@ -415,6 +604,7 @@ class FocusOpenSession {
     required this.createdAt,
     required this.status,
     required this.segments,
+    this.distractions = const [],
     this.deviceId,
     this.deviceLabel,
     this.lastHeartbeatAtMs,
@@ -431,6 +621,13 @@ class FocusOpenSession {
       return fallback;
     }
 
+    final distractions = (json['distractions'] is List)
+        ? (json['distractions'] as List)
+            .whereType<Map>()
+            .map((m) => DistractionNote.fromJson(Map<String, dynamic>.from(m)))
+            .toList()
+        : <DistractionNote>[];
+
     return FocusOpenSession(
       id: json['id'],
       questId: json['questId'],
@@ -438,6 +635,7 @@ class FocusOpenSession {
       createdAt: json['createdAt'],
       status: json['status'],
       segments: (json['segments'] as List).map((s) => FocusSegment.fromJson(s)).toList(),
+      distractions: distractions,
       deviceId: json['deviceId'],
       deviceLabel: json['deviceLabel'],
       lastHeartbeatAtMs: (json['lastHeartbeatAtMs'] is int)
@@ -458,6 +656,7 @@ class FocusOpenSession {
       'createdAt': createdAt,
       'status': status,
       'segments': segments.map((s) => s.toJson()).toList(),
+      'distractions': distractions.map((d) => d.toJson()).toList(),
       'deviceId': deviceId,
       'deviceLabel': deviceLabel,
       'lastHeartbeatAtMs': lastHeartbeatAtMs,

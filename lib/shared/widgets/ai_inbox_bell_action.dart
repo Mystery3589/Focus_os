@@ -5,6 +5,7 @@ import 'package:lucide_icons/lucide_icons.dart';
 
 import '../../config/theme.dart';
 import '../providers/user_provider.dart';
+import 'cyber_icon_button.dart';
 
 /// AppBar action that opens the AI Inbox and shows an unread badge.
 ///
@@ -20,23 +21,24 @@ class AiInboxBellAction extends ConsumerWidget {
       userProvider.select((s) => s.aiInbox.where((m) => !m.read).length),
     );
 
-    return IconButton(
+    return CyberIconButton(
       tooltip: tooltip,
+      emphasized: unread > 0,
       onPressed: () => context.push('/ai-inbox'),
       icon: Stack(
         clipBehavior: Clip.none,
         children: [
-          const Icon(LucideIcons.bell),
+          const Icon(LucideIcons.bell, size: 18, color: AppTheme.textPrimary),
           if (unread > 0)
             Positioned(
-              top: -4,
-              right: -4,
+              top: -6,
+              right: -6,
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
                 decoration: BoxDecoration(
                   color: AppTheme.primary,
                   borderRadius: BorderRadius.circular(999),
-                  border: Border.all(color: Colors.black.withOpacity(0.35)),
+                  border: Border.all(color: Colors.black.withValues(alpha: 0.35)),
                 ),
                 child: Text(
                   unread > 99 ? '99+' : '$unread',

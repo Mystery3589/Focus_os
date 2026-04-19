@@ -17,6 +17,9 @@ This app includes an optional Google Drive sync that stores backups in your Goog
 - Uploads a single `focus_flutter_latest.json` (plus an optional daily snapshot)
 - Downloading will **overwrite local data**
 - Optional **Auto-upload** toggle (best-effort, debounced)
+- Optional **Drive is primary storage** mode (bidirectional sync: pull remote changes / push local changes)
+- Detects **sync conflicts** (both local + Drive changed since last upload) and asks you to resolve
+- Optional **backup encryption** (passphrase-based; use the same passphrase on all devices)
 
 ### Setup notes
 
@@ -42,6 +45,20 @@ Google sign-in on Windows/Linux uses a **desktop OAuth** flow (browser-based) an
 	- `GOOGLE_OAUTH_DESKTOP_CLIENT_SECRET`
 - Then run:
 	- `flutter run --dart-define-from-file=.env`
+
+#### Windows (Gradle) note
+
+If your repo is on a different drive than your Pub cache (e.g. repo on `D:` but Pub cache on `C:`), some Android Gradle unit-test tasks can fail due to "different roots" path relativization.
+
+This repo includes a build directory workaround in `android/build.gradle.kts` that keeps Pub-cache plugin build outputs on their own drive.
+
+#### Android note: `google-services.json` / secret scanning
+
+If GitHub Security → Secret scanning reports a Google API key leak in `android/app/google-services.json`, treat it as compromised:
+
+- **Do not commit** `android/app/google-services.json` (this repo now ignores it).
+- **Rotate / restrict** the key in Google Cloud / Firebase (recommended): restrict by Android package name + SHA-1 fingerprints and restrict API usage.
+- Add your own local `android/app/google-services.json` for Android builds (you can copy `android/app/google-services.json.example` and fill values, or generate one via Firebase / FlutterFire tooling).
 
 ## Getting started
 

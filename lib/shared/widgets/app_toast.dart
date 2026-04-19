@@ -13,6 +13,7 @@ class AppToast {
   static void show(
     BuildContext context, {
     required String message,
+    IconData? icon,
     String? actionLabel,
     VoidCallback? onAction,
     Duration duration = const Duration(seconds: 6),
@@ -36,7 +37,15 @@ class AppToast {
           backgroundColor: bg,
           duration: duration,
           shape: const RoundedRectangleBorder(borderRadius: BorderRadius.zero),
-          content: Text(message, style: TextStyle(color: fg)),
+          content: Row(
+            children: [
+              if (icon != null) ...[
+                Icon(icon, color: fg, size: 18),
+                const SizedBox(width: 10),
+              ],
+              Expanded(child: Text(message, style: TextStyle(color: fg))),
+            ],
+          ),
           action: (actionLabel != null && onAction != null)
               ? SnackBarAction(label: actionLabel, textColor: fg, onPressed: onAction)
               : null,
@@ -50,6 +59,7 @@ class AppToast {
       builder: (ctx) {
         return _AppToastOverlay(
           message: message,
+          icon: icon,
           actionLabel: actionLabel,
           onAction: onAction,
           duration: duration,
@@ -89,6 +99,7 @@ class AppToast {
 
 class _AppToastOverlay extends StatefulWidget {
   final String message;
+  final IconData? icon;
   final String? actionLabel;
   final VoidCallback? onAction;
   final Duration duration;
@@ -97,6 +108,7 @@ class _AppToastOverlay extends StatefulWidget {
 
   const _AppToastOverlay({
     required this.message,
+    required this.icon,
     required this.actionLabel,
     required this.onAction,
     required this.duration,
@@ -186,6 +198,10 @@ class _AppToastOverlayState extends State<_AppToastOverlay> {
                 ),
                 child: Row(
                   children: [
+                    if (widget.icon != null) ...[
+                      Icon(widget.icon, color: fg, size: 18),
+                      const SizedBox(width: 10),
+                    ],
                     Expanded(
                       child: Text(
                         widget.message,

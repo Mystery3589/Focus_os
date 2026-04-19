@@ -1,7 +1,8 @@
 import 'dart:async';
-import 'dart:ui';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:quick_actions/quick_actions.dart';
 
@@ -11,14 +12,21 @@ import 'shared/models/focus_session.dart';
 import 'shared/providers/level_up_provider.dart';
 import 'shared/providers/user_provider.dart';
 import 'shared/services/quick_actions_service.dart';
+import 'shared/services/runtime_env_service.dart';
 import 'shared/services/white_noise_service.dart';
 import 'shared/widgets/level_up_modal.dart';
+import 'shared/widgets/noise_overlay.dart';
+import 'shared/widgets/dev_perf_overlay.dart';
 
 void main() {
   // IMPORTANT: Keep binding initialization in the same Zone as runApp.
   // Otherwise Flutter prints a "Zone mismatch" warning and subtle bugs can occur.
   runZonedGuarded(() async {
     WidgetsFlutterBinding.ensureInitialized();
+
+    // Load runtime `.env` (stored in app data). This enables changing certain
+    // configuration values without rebuilding the app.
+    await RuntimeEnvService.instance.init();
 
     // Ensure we always get a stack trace in logs on device.
     var printedFullRenderFlexOverflow = false;
@@ -74,6 +82,17 @@ class _MyAppState extends ConsumerState<MyApp> {
   static const _qaOpenMissions = 'open_missions';
 
   ProviderSubscription<WhiteNoiseSettings>? _whiteNoiseSub;
+  ProviderSubscription<bool>? _fullscreenSub;
+
+  void _applyFullscreen(bool enabled) {
+    // Mobile platforms support SystemChrome UI mode changes.
+    // On desktop this is mostly a no-op (still safe).
+    unawaited(
+      SystemChrome.setEnabledSystemUIMode(
+        enabled ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
+      ),
+    );
+  }
 
   @override
   void initState() {
@@ -93,12 +112,22 @@ class _MyAppState extends ConsumerState<MyApp> {
     // it starts without requiring navigation to the Focus screen.
     final cur = ref.read(userProvider).focus.settings.whiteNoise;
     WhiteNoiseService.instance.apply(cur);
+
+    _fullscreenSub = ref.listenManual<bool>(
+      userProvider.select((s) => s.ui.fullscreen),
+      (previous, next) {
+        _applyFullscreen(next);
+      },
+    );
+    _applyFullscreen(ref.read(userProvider).ui.fullscreen);
   }
 
   @override
   void dispose() {
     _whiteNoiseSub?.close();
     _whiteNoiseSub = null;
+    _fullscreenSub?.close();
+    _fullscreenSub = null;
     super.dispose();
   }
 
@@ -144,16 +173,74 @@ class _MyAppState extends ConsumerState<MyApp> {
   @override
   Widget build(BuildContext context) {
     final levelUpEvent = ref.watch(levelUpProvider);
+    final ui = ref.watch(userProvider.select((s) => s.ui));
+    final reduceMotion = ui.reduceMotion;
+    final highContrast = ui.highContrast;
+    final compactDensity = ui.density.trim().toLowerCase() == 'compact';
+    final devPerfOverlayEnabled = kDebugMode && ui.devPerfOverlay;
+
+    ThemeData theme = AppTheme.darkTheme.copyWith(
+      visualDensity: compactDensity ? VisualDensity.compact : VisualDensity.standard,
+      extensions: <ThemeExtension<dynamic>>[
+        AppUiDensity(compact: compactDensity),
+      ],
+    );
+
+    // High contrast mode: prefer stronger outlines and clearer component
+    // boundaries, while keeping the overall cyber aesthetic.
+    if (highContrast) {
+      final hcOutline = AppTheme.textPrimary.withValues(alpha: 0.75);
+      final cs = theme.colorScheme;
+
+      theme = theme.copyWith(
+        colorScheme: cs.copyWith(
+          outline: hcOutline,
+        ),
+        dividerTheme: DividerThemeData(
+          color: hcOutline.withValues(alpha: 0.55),
+          thickness: 1.4,
+          space: 1.0,
+        ),
+        cardTheme: theme.cardTheme.copyWith(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AppTheme.radiusCard),
+            side: BorderSide(color: hcOutline.withValues(alpha: 0.78), width: 1.4),
+          ),
+        ),
+        tooltipTheme: theme.tooltipTheme.copyWith(
+          decoration: BoxDecoration(
+            color: AppTheme.surface2,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: hcOutline.withValues(alpha: 0.85), width: 1.4),
+          ),
+        ),
+      );
+    }
 
     return MaterialApp.router(
       title: 'Disciplo',
       debugShowCheckedModeBanner: false,
-      theme: AppTheme.darkTheme,
+      theme: theme,
+      showPerformanceOverlay: devPerfOverlayEnabled,
       routerConfig: router,
       builder: (context, child) {
-        return Stack(
+        final mq = MediaQuery.maybeOf(context);
+        final nextMq = mq?.copyWith(
+                // Respect both OS-level disableAnimations AND the app's setting.
+                disableAnimations: mq.disableAnimations || reduceMotion,
+                // Respect both OS-level high-contrast AND the app's setting.
+                highContrast: mq.highContrast || highContrast,
+              );
+
+        Widget app = Stack(
           children: [
             child ?? const SizedBox(),
+
+            if (ui.noiseOverlay)
+              const Positioned.fill(
+                child: NoiseOverlay(opacity: 0.03),
+              ),
+
             // Level-up modal overlay
             if (levelUpEvent != null)
               LevelUpModal(
@@ -166,6 +253,15 @@ class _MyAppState extends ConsumerState<MyApp> {
               ),
           ],
         );
+
+        // Dev-only HUD: rebuild counter (complements showPerformanceOverlay).
+        app = DevRebuildCounterOverlay(
+          enabled: devPerfOverlayEnabled,
+          child: app,
+        );
+
+        if (nextMq == null) return app;
+        return MediaQuery(data: nextMq, child: app);
       },
     );
   }

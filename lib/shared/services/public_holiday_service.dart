@@ -48,6 +48,20 @@ class PublicHolidayService {
 
   final _memCache = <String, List<PublicHolidayInstance>>{};
 
+  /// Clears cached holiday downloads.
+  ///
+  /// This only removes cached API responses; it does not affect user data.
+  Future<int> clearCache() async {
+    _memCache.clear();
+
+    final prefs = await SharedPreferences.getInstance();
+    final keys = prefs.getKeys().where((k) => k.startsWith('public_holidays_')).toList(growable: false);
+    for (final k in keys) {
+      await prefs.remove(k);
+    }
+    return keys.length;
+  }
+
   String _prefsKey({required String countryCode, required int year}) => 'public_holidays_${countryCode.toUpperCase()}_$year';
 
   bool _isTestMode() {

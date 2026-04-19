@@ -45,6 +45,13 @@ void main() {
     expect(re.parentQuestId, 'p1');
   });
 
+  test('Quest JSON roundtrip preserves domain', () {
+    final q = quest(id: 'b1', title: 'Run').copyWith(domain: 'body');
+    final json = q.toJson();
+    final re = Quest.fromJson(json);
+    expect(re.domain, 'body');
+  });
+
   test('startFocus is blocked for parent missions with sub-missions', () {
     final container = ProviderContainer();
     addTearDown(container.dispose);

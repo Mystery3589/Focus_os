@@ -39,7 +39,8 @@ class PageEntrance extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (!enabled) return child;
+    final disableAnimations = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    if (!enabled || disableAnimations) return child;
 
     return child
         .animate(delay: delay)

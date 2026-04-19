@@ -3,30 +3,80 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
 import '../models/user_stats.dart';
 import '../models/quest.dart';
-import '../models/inventory_item.dart';
 import '../models/focus_session.dart';
 import '../models/skill.dart';
-import '../models/combat.dart';
 import '../models/user_event.dart';
 import '../models/focus_event.dart';
 import '../models/habit.dart';
+import '../models/habit_intent.dart';
+import '../models/workout.dart';
+import '../models/active_focus_session_sync.dart';
+import '../models/principle.dart';
 import '../services/notification_service.dart';
-import '../services/combat_service.dart';
 import '../services/drive_sync_service.dart';
 import '../services/job_title_unlock_service.dart';
 import '../services/local_backup_service.dart';
+import '../services/backup_crypto_service.dart';
+import '../services/device_auth_service.dart';
 import '../services/device_identity_service.dart';
+import '../services/workout_plan_service.dart';
+import '../services/doctrine_service.dart';
+import '../services/focus_shield_service.dart';
+import '../services/fatigue_service.dart';
+import '../services/sensitive_screen_lock_prefs.dart';
+import 'active_focus_session_sync_provider.dart';
 import 'level_up_provider.dart';
 
 final userProvider = StateNotifierProvider<UserNotifier, UserStats>((ref) {
   return UserNotifier(ref);
 });
+
+/// Set to true once the user has provided a non-empty profile name.
+///
+/// Used to avoid showing the onboarding name prompt during early startup
+/// before stats have finished loading (common on some Android devices).
+const String prefHasOnboardedName = 'userHasOnboardedName';
+
+class WorkoutHistoryImportResult {
+  final bool ok;
+  final int addedCompletions;
+  final int skippedCompletions;
+  final int addedWeights;
+  final int skippedWeights;
+  final String? error;
+
+  const WorkoutHistoryImportResult({
+    required this.ok,
+    required this.addedCompletions,
+    required this.skippedCompletions,
+    required this.addedWeights,
+    required this.skippedWeights,
+    this.error,
+  });
+
+  const WorkoutHistoryImportResult.ok({
+    required this.addedCompletions,
+    required this.skippedCompletions,
+    required this.addedWeights,
+    required this.skippedWeights,
+  })  : ok = true,
+        error = null;
+
+  const WorkoutHistoryImportResult.fail(String message)
+      : ok = false,
+        addedCompletions = 0,
+        skippedCompletions = 0,
+        addedWeights = 0,
+        skippedWeights = 0,
+        error = message;
+}
 
 class UserNotifier extends StateNotifier<UserStats> {
   final Ref ref;
@@ -36,12 +86,50 @@ class UserNotifier extends StateNotifier<UserStats> {
   }
 
   bool _autoDownloadAttemptedThisRun = false;
+  bool _notifiedCloudRestoreAuthUnsupportedThisRun = false;
 
   DeviceIdentity? _deviceIdentity;
 
   Timer? _recoveryTimer;
+  Timer? _activeSessionHeartbeatTimer;
+  Timer? _activeSessionPollTimer;
+  Timer? _offlineRecoveryUploadTimer;
+  int _lastActiveSessionSidecarUploadAtMs = 0;
+
+  bool _didOfflineRecoveryThisRun = false;
+
   static const _uuid = Uuid();
-  static final Random _combatRng = Random();
+
+
+  bool _hasRunningFocusSession(UserStats stats) {
+    return stats.focus.openSessions.any((s) => s.status == 'running');
+  }
+
+  int _applyFocusXpFatigue(int rawXp, {int? fatigueOverride}) {
+    final fatigue = fatigueOverride ?? state.fatigue;
+    return FatigueService.applyFatigueToFocusXp(
+      rawXp,
+      fatigue: fatigue,
+      maxFatigue: state.maxFatigue,
+    );
+  }
+
+  static List<T> _prependBounded<T>(List<T> existing, T entry, {required int maxLen}) {
+    if (maxLen <= 0) return <T>[];
+    if (existing.isEmpty) return <T>[entry];
+    final out = <T>[entry, ...existing];
+    return out.length > maxLen ? out.take(maxLen).toList(growable: false) : out;
+  }
+
+  bool get _isTestEnv {
+    // Avoid importing flutter_test into lib/ code.
+    try {
+      final name = WidgetsBinding.instance.runtimeType.toString();
+      return name.contains('TestWidgetsFlutterBinding') || name.contains('AutomatedTestWidgetsFlutterBinding');
+    } catch (_) {
+      return false;
+    }
+  }
 
   Future<DeviceIdentity?> _deviceBestEffort() async {
     final cached = _deviceIdentity;
@@ -144,15 +232,74 @@ class UserNotifier extends StateNotifier<UserStats> {
         ? [...existing.sublist(existing.length - (maxEvents - 1)), entry]
         : [...existing, entry];
     state = state.copyWith(focusEvents: next);
+
+    _evaluateDoctrineOnFocusEvent(entry, nowMs: now);
+  }
+
+  void _evaluateDoctrineOnFocusEvent(FocusEvent event, {required int nowMs}) {
+    if (!mounted) return;
+    if (state.principles.isEmpty) return;
+
+    final res = DoctrineService.evaluateOnFocusEvent(
+      principles: state.principles,
+      event: event,
+      nowMs: nowMs,
+      uuid: _uuid.v4,
+    );
+
+    _applyDoctrineEvaluationResult(res, nowMs: nowMs);
+  }
+
+  void _applyDoctrineEvaluationResult(
+    DoctrineEvaluationResult res, {
+    required int nowMs,
+    bool persist = true,
+  }) {
+    if (!mounted) return;
+    if (res.newEvents.isEmpty && res.aiInboxMessage == null) return;
+
+    // Bound the log to avoid unbounded growth.
+    const maxEvents = 2000;
+    final existing = state.principleEvents;
+    final appended = [...existing, ...res.newEvents];
+    final nextEvents = appended.length > maxEvents
+        ? appended.sublist(appended.length - maxEvents)
+        : appended;
+
+    var nextState = state.copyWith(
+      principles: res.updatedPrinciples,
+      principleEvents: nextEvents,
+    );
+
+    final inbox = res.aiInboxMessage;
+    if (inbox != null && inbox.trim().isNotEmpty) {
+      final entry = AiInboxMessage(
+        id: _uuid.v4(),
+        text: inbox.trim(),
+        createdAtMs: nowMs,
+        read: false,
+      );
+      nextState = nextState.copyWith(
+        pendingAiMessage: entry.text,
+        pendingAiMessageAtMs: nowMs,
+        aiInbox: [entry, ...nextState.aiInbox].take(200).toList(),
+      );
+    }
+
+    state = nextState;
+    if (persist) {
+      _saveUserStats();
+    }
   }
 
   int _totalFocusMsFromSegments(List<FocusSegment> segments, {required int nowMs}) {
     int total = 0;
     for (final s in segments) {
       final end = s.endMs ?? nowMs;
-      total += (end - s.startMs);
+      final delta = end - s.startMs;
+      if (delta > 0) total += delta;
     }
-    return total < 0 ? 0 : total;
+    return total;
   }
 
   int _nextBreakIntervalMinutes({required FocusOpenSession session, required BreakSettings settings}) {
@@ -169,17 +316,22 @@ class UserNotifier extends StateNotifier<UserStats> {
   /// Offers a break for a paused session if due, or always when [force] is true.
   ///
   /// Returns the break offer (minutes + skip bonus) if an offer was created.
-  ({int breakMinutes, int skipBonusXp, bool issued})? offerBreakForSession(
+  ({int breakMinutes, int skipBonusXp, bool issued, String? reason})? offerBreakForSession(
     String sessionId, {
     bool force = false,
     bool issued = false,
+    bool allowDuringRunning = false,
   }) {
     final focus = state.focus;
     final idx = focus.openSessions.indexWhere((s) => s.id == sessionId);
     if (idx == -1) return null;
 
     final session = focus.openSessions[idx];
-    if (session.status != 'paused') return null;
+    final isPaused = session.status == 'paused';
+    final isRunning = session.status == 'running';
+    final director = focus.settings.aiDirector;
+    final allowRunningOffers = allowDuringRunning && director.allowBreakOffersDuringRunning;
+    if (!(isPaused || (allowRunningOffers && isRunning))) return null;
 
     final settings = focus.settings.breaks;
     if (!settings.enabled && !force) return null;
@@ -187,10 +339,60 @@ class UserNotifier extends StateNotifier<UserStats> {
     final now = DateTime.now().millisecondsSinceEpoch;
     final totalMs = _totalFocusMsFromSegments(session.segments, nowMs: now);
     final totalMinutes = (totalMs / 60000).floor();
-    final due = totalMinutes >= session.nextBreakAtTotalMinutes;
+    final dueBySchedule = totalMinutes >= session.nextBreakAtTotalMinutes;
+    var due = dueBySchedule;
+
+    // Fatigue-aware early break suggestion: when running and very fatigued,
+    // allow the offer a few minutes earlier to encourage pacing.
+    final aggr = director.breakAggressiveness.clamp(0.5, 2.0);
+
+    var dueByFatigue = false;
+    if (!due && isRunning && allowRunningOffers && state.maxFatigue > 0) {
+      final fatiguePct = state.fatigue / state.maxFatigue;
+      final earlyWindow = fatiguePct >= 0.85
+          ? (10 * aggr).round()
+          : fatiguePct >= 0.75
+              ? (5 * aggr).round()
+              : 0;
+
+      if (earlyWindow > 0 && totalMinutes >= (session.nextBreakAtTotalMinutes - earlyWindow)) {
+        due = true;
+        dueByFatigue = true;
+      }
+    }
+
+    // If the user keeps skipping breaks, become a bit more persistent.
+    var dueBySkips = false;
+    if (!due && isRunning && allowRunningOffers && session.breaksSkipped > session.breaksTaken && session.breakOffers >= 2) {
+      final nudge = max(1, (3 * aggr).round());
+      if (totalMinutes >= (session.nextBreakAtTotalMinutes - nudge)) {
+        due = true;
+        dueBySkips = true;
+      }
+    }
     if (!force && !due) return null;
 
-    final nextInterval = _nextBreakIntervalMinutes(session: session, settings: settings);
+    String? reason;
+    if (force) {
+      reason = issued ? 'Break issued.' : 'Break suggested.';
+    } else if (dueByFatigue) {
+      reason = 'High fatigue — take a quick recovery break.';
+    } else if (dueBySkips) {
+      reason = 'You’ve skipped a few breaks — time to reset.';
+    } else if (dueBySchedule) {
+      reason = 'Scheduled break — short rests improve recovery.';
+    }
+
+    var nextInterval = _nextBreakIntervalMinutes(session: session, settings: settings);
+    if (isRunning && allowRunningOffers && state.maxFatigue > 0) {
+      final fatiguePct = (state.fatigue / state.maxFatigue).clamp(0.0, 1.0);
+      final skipFactor = (1.0 - (session.breaksSkipped.clamp(0, 10) * 0.03 * aggr)).clamp(0.60, 1.0);
+      final fatigueFactor = (1.0 - fatiguePct * 0.25 * aggr).clamp(0.60, 1.0);
+      final scaled = (nextInterval * skipFactor * fatigueFactor).round();
+      nextInterval = max(5, scaled);
+      // Respect the user-configured upper bound; allow going below min when fatigued.
+      nextInterval = min(nextInterval, settings.maxIntervalMinutes.clamp(5, 24 * 60));
+    }
     final nextThreshold = (totalMinutes + nextInterval).clamp(0, 1 << 30);
 
     final updatedSessions = List<FocusOpenSession>.from(focus.openSessions);
@@ -201,6 +403,7 @@ class UserNotifier extends StateNotifier<UserStats> {
       createdAt: session.createdAt,
       status: session.status,
       segments: session.segments,
+      distractions: session.distractions,
       deviceId: session.deviceId,
       deviceLabel: session.deviceLabel,
       lastHeartbeatAtMs: session.lastHeartbeatAtMs,
@@ -230,6 +433,7 @@ class UserNotifier extends StateNotifier<UserStats> {
       breakMinutes: settings.breakMinutes,
       skipBonusXp: settings.skipBonusXp,
       issued: issued,
+      reason: reason,
     );
   }
 
@@ -247,6 +451,7 @@ class UserNotifier extends StateNotifier<UserStats> {
       createdAt: s.createdAt,
       status: s.status,
       segments: s.segments,
+      distractions: s.distractions,
       deviceId: s.deviceId,
       deviceLabel: s.deviceLabel,
       lastHeartbeatAtMs: s.lastHeartbeatAtMs,
@@ -264,6 +469,14 @@ class UserNotifier extends StateNotifier<UserStats> {
         settings: focus.settings,
       ),
     );
+
+    // Breaks are a direct recovery lever.
+    final recovered = FatigueService.fatigueRecoveryForBreakTaken();
+    if (recovered > 0 && state.fatigue > 0) {
+      state = state.copyWith(
+        fatigue: FatigueService.clamp(state.fatigue - recovered, maxFatigue: state.maxFatigue),
+      );
+    }
 
     _logFocusEvent(type: 'break_taken', questId: s.questId, sessionId: s.id);
     _saveUserStats();
@@ -285,6 +498,7 @@ class UserNotifier extends StateNotifier<UserStats> {
       createdAt: s.createdAt,
       status: s.status,
       segments: s.segments,
+      distractions: s.distractions,
       deviceId: s.deviceId,
       deviceLabel: s.deviceLabel,
       lastHeartbeatAtMs: s.lastHeartbeatAtMs,
@@ -303,10 +517,19 @@ class UserNotifier extends StateNotifier<UserStats> {
       ),
     );
 
+    // Skipping breaks increases fatigue.
+    final gain = FatigueService.fatigueGainForBreakSkipped();
+    if (gain > 0) {
+      state = state.copyWith(
+        fatigue: FatigueService.clamp(state.fatigue + gain, maxFatigue: state.maxFatigue),
+      );
+    }
+
     _logFocusEvent(type: 'break_skipped', questId: s.questId, sessionId: s.id);
     if (bonus > 0) {
-      _logFocusEvent(type: 'bonus_xp', questId: s.questId, sessionId: s.id, value: bonus);
-      addExp(bonus);
+      final adjusted = _applyFocusXpFatigue(bonus);
+      _logFocusEvent(type: 'bonus_xp', questId: s.questId, sessionId: s.id, value: adjusted);
+      addExp(adjusted);
     } else {
       _saveUserStats();
     }
@@ -328,6 +551,57 @@ class UserNotifier extends StateNotifier<UserStats> {
   }
 
   int _dayKey(DateTime d) => d.year * 10000 + d.month * 100 + d.day;
+
+  void addDistractionNote(
+    String sessionId, {
+    required String text,
+    int? atMs,
+  }) {
+    final cleaned = text.trim();
+    if (cleaned.isEmpty) return;
+
+    final focus = state.focus;
+    final idx = focus.openSessions.indexWhere((s) => s.id == sessionId);
+    if (idx == -1) return;
+
+    final session = focus.openSessions[idx];
+    if (session.status == 'abandoned') return;
+
+    final now = atMs ?? DateTime.now().millisecondsSinceEpoch;
+    final nextNotes = <DistractionNote>[...session.distractions, DistractionNote(atMs: now, text: cleaned)];
+
+    final updatedSessions = List<FocusOpenSession>.from(focus.openSessions);
+    updatedSessions[idx] = FocusOpenSession(
+      id: session.id,
+      questId: session.questId,
+      heading: session.heading,
+      createdAt: session.createdAt,
+      status: session.status,
+      segments: session.segments,
+      distractions: nextNotes,
+      deviceId: session.deviceId,
+      deviceLabel: session.deviceLabel,
+      lastHeartbeatAtMs: session.lastHeartbeatAtMs,
+      nextBreakAtTotalMinutes: session.nextBreakAtTotalMinutes,
+      breakOffers: session.breakOffers,
+      breaksTaken: session.breaksTaken,
+      breaksSkipped: session.breaksSkipped,
+    );
+
+    state = state.copyWith(
+      focus: FocusState(
+        activeSessionId: focus.activeSessionId,
+        openSessions: updatedSessions,
+        history: focus.history,
+        settings: focus.settings,
+      ),
+    );
+
+    _logFocusEvent(type: 'distraction_note', questId: session.questId, sessionId: session.id, atMs: now);
+    // Treat as live-session update (avoid full Drive rewrites).
+    _saveUserStats(markDirtyForSync: false);
+    _scheduleActiveSessionSyncUpdate();
+  }
 
   DateTime _dayStart(DateTime d) => DateTime(d.year, d.month, d.day);
 
@@ -363,6 +637,10 @@ class UserNotifier extends StateNotifier<UserStats> {
     'Task Breaker',
     'Timekeeper',
     'Momentum Builder',
+    'Streak Starter',
+    'Streak Keeper',
+    'Streak Guardian',
+    'Streak Titan',
     'Mindful Worker',
     'Storm Calmer',
     'The Unshaken',
@@ -381,6 +659,12 @@ class UserNotifier extends StateNotifier<UserStats> {
   void dispose() {
     _recoveryTimer?.cancel();
     _recoveryTimer = null;
+    _activeSessionHeartbeatTimer?.cancel();
+    _activeSessionHeartbeatTimer = null;
+    _activeSessionPollTimer?.cancel();
+    _activeSessionPollTimer = null;
+    _offlineRecoveryUploadTimer?.cancel();
+    _offlineRecoveryUploadTimer = null;
     super.dispose();
   }
 
@@ -401,20 +685,258 @@ class UserNotifier extends StateNotifier<UserStats> {
         final jsonMap = jsonDecode(jsonString);
         state = UserStats.fromJson(jsonMap);
         _migrateLegacySkillMissionsToQuests();
+        _didOfflineRecoveryThisRun = false;
         _checkOfflineRecovery(prefs);
         _applyOverduePenalties();
         // Catch up unlocks deterministically based on progress.
         _evaluateAchievementUnlocks();
+
+        // Best-effort: prime Android focus shield with latest config + state.
+        unawaited(FocusShieldService.instance.applyConfig(state.distractionControls));
+        final session = _currentNonAbandonedOpenSession();
+        final running = session != null && session.status == 'running' && state.focus.activeSessionId != null;
+        unawaited(FocusShieldService.instance.setFocusActive(running));
       } catch (e) {
         // print('Error loading stats: $e');
       }
     }
     _startRecoveryTimer();
 
+    // If offline HP/MP recovery applied during initial load, optionally push
+    // the updated cache to Drive (best-effort) so other devices can see regen.
+    _scheduleOfflineRecoveryUploadOnOpen();
+
     // Optional: download cloud backup on startup and overwrite local state.
     // This is intentionally best-effort and runs after local load so the UI
     // can render even if Drive is slow/unavailable.
     unawaited(_maybeAutoDownloadFromDriveOnOpen(prefs));
+
+    // Drive-primary live focus session sync (best-effort).
+    _startActiveSessionSyncLoops();
+  }
+
+  void _scheduleOfflineRecoveryUploadOnOpen() {
+    if (!mounted) return;
+    if (_isTestEnv) return;
+    if (!_didOfflineRecoveryThisRun) return;
+
+    // One-shot, delayed so startup isn't blocked.
+    _offlineRecoveryUploadTimer?.cancel();
+    _offlineRecoveryUploadTimer = Timer(const Duration(seconds: 6), () {
+      unawaited(_maybeUploadAfterOfflineRecovery());
+    });
+  }
+
+  Future<void> _maybeUploadAfterOfflineRecovery() async {
+    if (!mounted) return;
+    if (_isTestEnv) return;
+
+    final prefs = await _prefsBestEffort();
+    if (!mounted) return;
+    if (prefs == null) return;
+
+    // Respect conflict pausing.
+    final conflictPending = prefs.getBool(DriveSyncService.prefConflictPending) ?? false;
+    if (conflictPending) return;
+
+    final drivePrimary = prefs.getBool(DriveSyncService.prefDrivePrimaryStorage) ?? false;
+    final autoUpload = prefs.getBool(DriveSyncService.prefAutoUpload) ?? false;
+    if (!(drivePrimary || autoUpload)) return;
+
+    await DriveSyncService.instance.signInSilently();
+    final signedIn = await DriveSyncService.instance.isSignedIn();
+    if (!signedIn) return;
+
+    // Upload without snapshots; this is just a small derived update.
+    final json = exportUserStatsJson(pretty: false);
+    await DriveSyncService.instance.uploadLatest(json, allowDailySnapshot: false);
+  }
+
+  void _startActiveSessionSyncLoops() {
+    if (!mounted) return;
+    if (_isTestEnv) return;
+
+    _ensureActiveSessionPollLoop();
+    _updateActiveSessionHeartbeatLoop();
+    // Publish current state once (paused/running/none).
+    unawaited(_publishActiveSessionSidecar());
+  }
+
+  void _ensureActiveSessionPollLoop() {
+    if (!mounted) return;
+    if (_isTestEnv) return;
+    if (_activeSessionPollTimer != null) return;
+
+    _activeSessionPollTimer = Timer.periodic(const Duration(seconds: 18), (_) {
+      unawaited(_pollActiveSessionFromDrive());
+    });
+  }
+
+  void _scheduleActiveSessionSyncUpdate() {
+    if (!mounted) return;
+    if (_isTestEnv) return;
+    _updateActiveSessionHeartbeatLoop();
+    unawaited(_publishActiveSessionSidecar());
+  }
+
+  FocusOpenSession? _currentNonAbandonedOpenSession() {
+    final focus = state.focus;
+
+    final activeId = focus.activeSessionId;
+    if (activeId != null) {
+      final idx = focus.openSessions.indexWhere((s) => s.id == activeId);
+      if (idx != -1) {
+        final s = focus.openSessions[idx];
+        if (s.status != 'abandoned') return s;
+      }
+    }
+
+    // Fallback: find a paused session (we enforce only one non-abandoned open session).
+    return focus.openSessions.cast<FocusOpenSession?>().firstWhere(
+      (s) => s != null && s.status != 'abandoned',
+      orElse: () => null,
+    );
+  }
+
+  ActiveFocusSessionSyncState? _buildActiveSessionSidecarPayload({required int nowMs}) {
+    final session = _currentNonAbandonedOpenSession();
+    if (session == null) return null;
+
+    final status = session.status;
+    if (status != 'running' && status != 'paused') return null;
+
+    int accumulatedMs = 0;
+    int? runningSinceMs;
+    for (final seg in session.segments) {
+      final end = seg.endMs;
+      if (end == null) {
+        runningSinceMs = seg.startMs;
+      } else {
+        accumulatedMs += (end - seg.startMs);
+      }
+    }
+    if (status != 'running') {
+      runningSinceMs = null;
+    }
+
+    return ActiveFocusSessionSyncState(
+      schemaVersion: ActiveFocusSessionSyncState.currentSchemaVersion,
+      sessionId: session.id,
+      questId: session.questId,
+      heading: session.heading,
+      status: status,
+      createdAtMs: session.createdAt,
+      accumulatedMs: accumulatedMs,
+      runningSinceMs: runningSinceMs,
+      controlledByDeviceId: session.deviceId,
+      controlledByDeviceLabel: session.deviceLabel,
+      lastHeartbeatAtMs: nowMs,
+    );
+  }
+
+  Future<void> _publishActiveSessionSidecar({bool heartbeat = false}) async {
+    if (!mounted) return;
+    if (_isTestEnv) return;
+
+    final prefs = await _prefsBestEffort();
+    if (!mounted) return;
+    if (prefs == null) return;
+
+    final drivePrimary = prefs.getBool(DriveSyncService.prefDrivePrimaryStorage) ?? false;
+    if (!drivePrimary) {
+      // If Drive-primary is off, ensure UI doesn't show stale remote state.
+      ref.read(activeFocusSessionSyncProvider.notifier).state = null;
+      return;
+    }
+
+    // Throttle heartbeat uploads to avoid accidental spamming.
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (heartbeat && (now - _lastActiveSessionSidecarUploadAtMs) < 7000) return;
+
+    await DriveSyncService.instance.signInSilently();
+    final signedIn = await DriveSyncService.instance.isSignedIn();
+    if (!signedIn) return;
+
+    final payload = _buildActiveSessionSidecarPayload(nowMs: now);
+    if (payload == null) {
+      await DriveSyncService.instance.deleteActiveSession();
+      ref.read(activeFocusSessionSyncProvider.notifier).state = null;
+      _lastActiveSessionSidecarUploadAtMs = now;
+      return;
+    }
+
+    final ok = await DriveSyncService.instance.uploadActiveSession(jsonEncode(payload.toJson()));
+    if (!ok) return;
+
+    _lastActiveSessionSidecarUploadAtMs = now;
+    ref.read(activeFocusSessionSyncProvider.notifier).state = payload;
+  }
+
+  Future<void> _pollActiveSessionFromDrive() async {
+    if (!mounted) return;
+    if (_isTestEnv) return;
+
+    final prefs = await _prefsBestEffort();
+    if (!mounted) return;
+    if (prefs == null) return;
+
+    final drivePrimary = prefs.getBool(DriveSyncService.prefDrivePrimaryStorage) ?? false;
+    if (!drivePrimary) {
+      ref.read(activeFocusSessionSyncProvider.notifier).state = null;
+      return;
+    }
+
+    await DriveSyncService.instance.signInSilently();
+    final signedIn = await DriveSyncService.instance.isSignedIn();
+    if (!signedIn) return;
+
+    final dl = await DriveSyncService.instance.downloadActiveSession();
+    if (dl == null || dl.json.trim().isEmpty) {
+      ref.read(activeFocusSessionSyncProvider.notifier).state = null;
+      return;
+    }
+
+    final decrypted = await BackupCryptoService.instance.maybeDecryptFromStorage(dl.json);
+    if (decrypted == null || decrypted.trim().isEmpty) {
+      ref.read(activeFocusSessionSyncProvider.notifier).state = null;
+      return;
+    }
+
+    try {
+      final decoded = jsonDecode(decrypted);
+      if (decoded is! Map<String, dynamic>) return;
+      final parsed = ActiveFocusSessionSyncState.fromJson(decoded);
+      if (parsed.sessionId.trim().isEmpty || parsed.questId.trim().isEmpty) {
+        ref.read(activeFocusSessionSyncProvider.notifier).state = null;
+        return;
+      }
+      ref.read(activeFocusSessionSyncProvider.notifier).state = parsed;
+    } catch (_) {
+      // Ignore invalid payloads (best-effort).
+    }
+  }
+
+  void _updateActiveSessionHeartbeatLoop() {
+    _activeSessionHeartbeatTimer?.cancel();
+    _activeSessionHeartbeatTimer = null;
+
+    if (!mounted) return;
+    if (_isTestEnv) return;
+
+    final focus = state.focus;
+    final activeId = focus.activeSessionId;
+    if (activeId == null) return;
+
+    final idx = focus.openSessions.indexWhere((s) => s.id == activeId);
+    if (idx == -1) return;
+    final session = focus.openSessions[idx];
+    if (session.status != 'running') return;
+
+    // Push immediately then maintain heartbeat while running.
+    unawaited(_publishActiveSessionSidecar(heartbeat: true));
+    _activeSessionHeartbeatTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+      unawaited(_publishActiveSessionSidecar(heartbeat: true));
+    });
   }
 
   bool _isRemoteModifiedNewer(String remoteIso, String localIso) {
@@ -422,6 +944,39 @@ class UserNotifier extends StateNotifier<UserStats> {
     final l = DateTime.tryParse(localIso);
     if (r == null || l == null) return remoteIso.compareTo(localIso) > 0;
     return r.isAfter(l);
+  }
+
+  int _remoteIsoToUtcMs(String? iso) {
+    if (iso == null) return 0;
+    try {
+      return DateTime.parse(iso).toUtc().millisecondsSinceEpoch;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  void _notifyCloudRestoreAuthUnsupportedOnce() {
+    if (_notifiedCloudRestoreAuthUnsupportedThisRun) return;
+    _notifiedCloudRestoreAuthUnsupportedThisRun = true;
+    pushAiInboxMessage(
+      'Cloud restore is locked, but this device/platform does not support device authentication. Restore was blocked.',
+      read: false,
+      setPending: false,
+    );
+  }
+
+  Future<bool> _ensureCloudRestoreUnlockedForOverwrite(SharedPreferences prefs) async {
+    final locked = prefs.getBool(SensitiveScreenLockPrefs.keyLockCloudRestore) ?? false;
+    if (!locked) return true;
+
+    final auth = DeviceAuthService();
+    final supported = await auth.isSupported();
+    if (!supported) {
+      _notifyCloudRestoreAuthUnsupportedOnce();
+      return false;
+    }
+
+    return auth.authenticate(reason: 'Unlock to restore from cloud');
   }
 
   /// Polls Drive for a newer backup and overwrites local data when found.
@@ -432,28 +987,130 @@ class UserNotifier extends StateNotifier<UserStats> {
   Future<void> syncFromDriveIfRemoteNewer({bool force = false}) async {
     if (!mounted) return;
 
+    // In widget/unit tests, never attempt Drive auth/sync. The google_sign_in
+    // plugin uses timeouts which create pending timers under FakeAsync.
+    if (_isTestEnv) return;
+
     final prefs = await _prefsBestEffort();
     if (!mounted) return;
     if (prefs == null) return;
 
-    // Reuse the existing overwrite toggle.
+    // Reuse the existing overwrite toggle, but allow a stronger "Drive primary"
+    // mode where Drive acts as the main storage.
+    //
+    // IMPORTANT: If the user is signed in but has never set the preference, we
+    // default to Drive-primary to satisfy "Drive as main storage" behavior.
     final enabled = prefs.getBool(DriveSyncService.prefAutoDownloadOnOpen) ?? false;
-    if (!force && !enabled) return;
+    final hasDrivePrimaryPref = prefs.containsKey(DriveSyncService.prefDrivePrimaryStorage);
+    var drivePrimary = prefs.getBool(DriveSyncService.prefDrivePrimaryStorage) ?? false;
+
+    // If the user explicitly configured storage behavior (pref exists), respect
+    // it. If the pref is missing, we will attempt silent sign-in and then
+    // default to Drive-primary when signed in.
+    if (!force && !enabled && !drivePrimary && hasDrivePrimaryPref) return;
 
     await DriveSyncService.instance.signInSilently();
     final signedIn = await DriveSyncService.instance.isSignedIn();
     if (!signedIn) return;
 
-    final localSeen = prefs.getString(DriveSyncService.prefLastRemoteModified);
-    final remote = await DriveSyncService.instance.peekLatestRemoteModifiedTimeRfc3339();
-    if (remote == null || remote.trim().isEmpty) return;
+    if (!hasDrivePrimaryPref) {
+      // First-time defaults after a successful sign-in.
+      drivePrimary = true;
+      await prefs.setBool(DriveSyncService.prefDrivePrimaryStorage, true);
+      await prefs.setBool(DriveSyncService.prefAutoUpload, true);
+      await prefs.setBool(DriveSyncService.prefAutoDownloadOnOpen, true);
+      await prefs.setBool(DriveSyncService.prefDrivePrimaryAutoResolveConflicts, true);
+    }
 
-    if (!force && localSeen != null && localSeen.trim().isNotEmpty) {
-      if (!_isRemoteModifiedNewer(remote, localSeen)) return;
+    final localSeenRemoteIso = prefs.getString(DriveSyncService.prefLastRemoteModified);
+    final remoteIso = await DriveSyncService.instance.peekLatestRemoteModifiedTimeRfc3339();
+
+    // If Drive is primary storage and there's no remote yet, upload our current
+    // local cache to initialize Drive.
+    if (drivePrimary && (remoteIso == null || remoteIso.trim().isEmpty)) {
+      final status = await DriveSyncService.instance.getStatus();
+      final lastLocalSaveAt = status.lastLocalSaveAtMs ?? prefs.getInt(DriveSyncService.prefLastLocalSaveAtMs) ?? 0;
+      // Only upload if we've ever saved locally (avoid uploading totally empty installs).
+      if (lastLocalSaveAt > 0) {
+        final json = exportUserStatsJson(pretty: false);
+        await DriveSyncService.instance.uploadLatest(json, allowDailySnapshot: true);
+      }
+      return;
+    }
+
+    if (remoteIso == null || remoteIso.trim().isEmpty) return;
+
+    // Drive primary: true bidirectional sync.
+    if (drivePrimary) {
+      final status = await DriveSyncService.instance.getStatus();
+      final lastUploadAt = status.lastUploadAtMs ?? 0;
+      final lastLocalSaveAt = status.lastLocalSaveAtMs ?? prefs.getInt(DriveSyncService.prefLastLocalSaveAtMs) ?? 0;
+      final remoteMs = _remoteIsoToUtcMs(remoteIso);
+
+      final autoResolveConflicts = prefs.getBool(DriveSyncService.prefDrivePrimaryAutoResolveConflicts) ?? true;
+      if (autoResolveConflicts) {
+        // If previously stuck in conflict mode, clear and continue.
+        await prefs.remove(DriveSyncService.prefConflictPending);
+        await prefs.remove(DriveSyncService.prefConflictRemoteModified);
+        await prefs.remove(DriveSyncService.prefConflictDetectedAtMs);
+      }
+
+      final localHasUnuploadedChanges = lastLocalSaveAt > lastUploadAt + 1000;
+      final remoteNewerThanLastUpload = remoteMs > lastUploadAt + 1000;
+
+      // Conflict: both sides changed since our last successful upload.
+      // Do NOT auto-pick a winner; ask the user to resolve from settings.
+      if (!force && localHasUnuploadedChanges && remoteNewerThanLastUpload && !autoResolveConflicts) {
+        await prefs.setBool(DriveSyncService.prefConflictPending, true);
+        await prefs.setString(DriveSyncService.prefConflictRemoteModified, remoteIso);
+        await prefs.setInt(DriveSyncService.prefConflictDetectedAtMs, DateTime.now().millisecondsSinceEpoch);
+        return;
+      }
+
+      // If remote is newer than our latest local save, pull it.
+      if (force || (remoteMs > 0 && remoteMs > lastLocalSaveAt + 1000)) {
+        final dl = await DriveSyncService.instance.downloadLatest();
+        if (dl == null) return;
+
+        final unlocked = await _ensureCloudRestoreUnlockedForOverwrite(prefs);
+        if (!unlocked) return;
+
+        final localBefore = exportUserStatsJson(pretty: false);
+        try {
+          await LocalBackupService.instance.saveRestorePoint(
+            json: localBefore,
+            reason: 'drive_primary_pull_remote_newer',
+          );
+        } catch (_) {}
+
+        final ok = await importUserStatsJson(dl.json);
+        if (!ok) return;
+
+        await prefs.setInt(
+          DriveSyncService.prefLastAutoDownloadAtMs,
+          DateTime.now().millisecondsSinceEpoch,
+        );
+        return;
+      }
+
+      // Otherwise, if local has changes not uploaded yet, push them.
+      if (force || localHasUnuploadedChanges) {
+        final json = exportUserStatsJson(pretty: false);
+        await DriveSyncService.instance.uploadLatest(json, allowDailySnapshot: true);
+      }
+      return;
+    }
+
+    // Backup-style: only pull when remote is newer than our last seen remote.
+    if (!force && localSeenRemoteIso != null && localSeenRemoteIso.trim().isNotEmpty) {
+      if (!_isRemoteModifiedNewer(remoteIso, localSeenRemoteIso)) return;
     }
 
     final dl = await DriveSyncService.instance.downloadLatest();
     if (dl == null) return;
+
+    final unlocked = await _ensureCloudRestoreUnlockedForOverwrite(prefs);
+    if (!unlocked) return;
 
     final localBefore = exportUserStatsJson(pretty: false);
     try {
@@ -477,6 +1134,9 @@ class UserNotifier extends StateNotifier<UserStats> {
     if (_autoDownloadAttemptedThisRun) return;
     _autoDownloadAttemptedThisRun = true;
 
+    // In widget/unit tests, never attempt Drive auth/sync.
+    if (_isTestEnv) return;
+
     final enabled = prefs.getBool(DriveSyncService.prefAutoDownloadOnOpen) ?? false;
     if (!enabled) return;
 
@@ -487,6 +1147,9 @@ class UserNotifier extends StateNotifier<UserStats> {
 
     final dl = await DriveSyncService.instance.downloadLatest();
     if (dl == null) return;
+
+    final unlocked = await _ensureCloudRestoreUnlockedForOverwrite(prefs);
+    if (!unlocked) return;
 
     // Save a local restore point before overwriting.
     final localBefore = exportUserStatsJson(pretty: false);
@@ -581,7 +1244,7 @@ class UserNotifier extends StateNotifier<UserStats> {
     _saveUserStats();
   }
 
-  Future<void> _saveUserStats() async {
+  Future<void> _saveUserStats({bool markDirtyForSync = true}) async {
     if (!mounted) return;
 
     // Unlocks are evaluated deterministically whenever we persist.
@@ -594,11 +1257,20 @@ class UserNotifier extends StateNotifier<UserStats> {
     final payload = jsonEncode(state.toJson());
     await prefs.setString('soloLevelUpUserStats', payload);
 
-    // Used for best-effort sync conflict detection.
-    await prefs.setInt(DriveSyncService.prefLastLocalSaveAtMs, DateTime.now().millisecondsSinceEpoch);
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    // Always record local persistence time for diagnostics/UI.
+    await prefs.setInt(DriveSyncService.prefLastLocalPersistAtMs, nowMs);
 
+    // Used for best-effort sync conflict detection.
+    // Only update when the change is "meaningful" for cross-device sync.
+    if (markDirtyForSync) {
+      await prefs.setInt(DriveSyncService.prefLastLocalSaveAtMs, nowMs);
+    }
+
+    final drivePrimary = prefs.getBool(DriveSyncService.prefDrivePrimaryStorage) ?? false;
     final autoUpload = prefs.getBool(DriveSyncService.prefAutoUpload) ?? false;
-    if (autoUpload) {
+    final effectiveAutoUpload = drivePrimary || autoUpload;
+    if (markDirtyForSync && effectiveAutoUpload) {
       DriveSyncService.instance.scheduleAutoUploadLatest(payload);
     }
   }
@@ -623,7 +1295,10 @@ class UserNotifier extends StateNotifier<UserStats> {
   Future<bool> importUserStatsJson(String jsonString) async {
     try {
       final preservedName = state.name;
-      final decoded = jsonDecode(jsonString);
+      final maybeDecrypted = await BackupCryptoService.instance.maybeDecryptFromStorage(jsonString);
+      if (maybeDecrypted == null) return false;
+
+      final decoded = jsonDecode(maybeDecrypted);
       if (decoded is! Map<String, dynamic>) return false;
 
       state = UserStats.fromJson(decoded);
@@ -635,16 +1310,211 @@ class UserNotifier extends StateNotifier<UserStats> {
         state = state.copyWith(name: preservedName);
       }
 
+      // If we end up with a non-empty name after import, remember onboarding.
+      if (state.name.trim().isNotEmpty) {
+        final prefs = await _prefsBestEffort();
+        if (prefs != null) {
+          await prefs.setBool(prefHasOnboardedName, true);
+        }
+      }
+
       // Bring older payloads forward.
       _migrateLegacySkillMissionsToQuests();
       _applyOverduePenalties();
       _startRecoveryTimer();
       _resyncAllNotifications();
 
-      await _saveUserStats();
+      await _saveUserStats(markDirtyForSync: false);
       return true;
     } catch (_) {
       return false;
+    }
+  }
+
+  /// Export workout history as JSON (clipboard friendly).
+  ///
+  /// This is intentionally *not* encrypted and does not contain the full app
+  /// state; it's meant for moving workout history between installs.
+  String exportWorkoutHistoryJson({bool pretty = true}) {
+    final w = state.workout;
+    final map = <String, dynamic>{
+      'schema': 'disciplo_workout_history_v1',
+      'exportedAtMs': DateTime.now().millisecondsSinceEpoch,
+      'history': w.history.map((h) => h.toJson()).toList(growable: false),
+      'weightLog': w.weightLog.map((e) => e.toJson()).toList(growable: false),
+    };
+    if (!pretty) return jsonEncode(map);
+    return const JsonEncoder.withIndent('  ').convert(map);
+  }
+
+  static String _csvEscape(String v) {
+    final needsQuotes = v.contains(',') || v.contains('\n') || v.contains('"') || v.contains('\r');
+    final escaped = v.replaceAll('"', '""');
+    return needsQuotes ? '"$escaped"' : escaped;
+  }
+
+  static DateTime? _dateFromDayKey(int dayKey) {
+    if (dayKey <= 0) return null;
+    final y = dayKey ~/ 10000;
+    final m = (dayKey % 10000) ~/ 100;
+    final d = dayKey % 100;
+    if (y < 1970 || m < 1 || m > 12 || d < 1 || d > 31) return null;
+    final dt = DateTime(y, m, d);
+    // DateTime normalizes invalid dates; verify exact.
+    if (dt.year != y || dt.month != m || dt.day != d) return null;
+    return dt;
+  }
+
+  /// Export workout history as CSV.
+  ///
+  /// Columns: date, dayKey, area, difficultyRating, caloriesBurned, exercises.
+  String exportWorkoutHistoryCsv() {
+    final history = state.workout.history.toList()..sort((a, b) => a.dayKey.compareTo(b.dayKey));
+    final rows = <String>['date,dayKey,area,difficultyRating,caloriesBurned,exercises'];
+    for (final h in history) {
+      final dt = _dateFromDayKey(h.dayKey);
+      final dateStr = dt == null
+          ? ''
+          : '${dt.year.toString().padLeft(4, '0')}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+      final exercises = h.exercises.map((e) => e.name.trim()).where((s) => s.isNotEmpty).join(' | ');
+      rows.add(
+        [
+          _csvEscape(dateStr),
+          _csvEscape(h.dayKey.toString()),
+          _csvEscape(h.area),
+          _csvEscape(h.difficultyRating.toString()),
+          _csvEscape(h.caloriesBurned.toStringAsFixed(0)),
+          _csvEscape(exercises),
+        ].join(','),
+      );
+    }
+    return rows.join('\n');
+  }
+
+  /// Import workout history JSON.
+  ///
+  /// Import behavior:
+  /// - merges into existing history
+  /// - ignores duplicate dayKeys (1 workout per day)
+  /// - merges weight log entries, keyed by atMs
+  WorkoutHistoryImportResult importWorkoutHistoryJson(String jsonString) {
+    try {
+      final decoded = jsonDecode(jsonString);
+
+      List<dynamic>? rawHistory;
+      List<dynamic>? rawWeights;
+
+      if (decoded is List) {
+        rawHistory = decoded;
+      } else if (decoded is Map) {
+        final m = Map<String, dynamic>.from(decoded);
+        final h = m['history'];
+        final w = m['weightLog'];
+        rawHistory = h is List ? h : null;
+        rawWeights = w is List ? w : null;
+
+        // Back-compat: allow {workout:{history:[...]}}.
+        if (rawHistory == null && m['workout'] is Map) {
+          final wm = Map<String, dynamic>.from(m['workout'] as Map);
+          final hh = wm['history'];
+          final ww = wm['weightLog'];
+          rawHistory = hh is List ? hh : rawHistory;
+          rawWeights = ww is List ? ww : rawWeights;
+        }
+      } else {
+        return const WorkoutHistoryImportResult.fail('Invalid JSON (expected an array or object).');
+      }
+
+      if (rawHistory == null) {
+        return const WorkoutHistoryImportResult.fail('No "history" array found in JSON.');
+      }
+
+      final existing = state.workout;
+      final existingKeys = existing.history.map((e) => e.dayKey).toSet();
+      final nextHistory = List<WorkoutCompletion>.from(existing.history);
+
+      var addedCompletions = 0;
+      var skippedCompletions = 0;
+
+      for (final item in rawHistory) {
+        if (item is! Map) {
+          skippedCompletions++;
+          continue;
+        }
+
+        final parsed = WorkoutCompletion.fromJson(Map<String, dynamic>.from(item));
+        final dt = _dateFromDayKey(parsed.dayKey);
+        if (dt == null) {
+          skippedCompletions++;
+          continue;
+        }
+
+        if (existingKeys.contains(parsed.dayKey)) {
+          skippedCompletions++;
+          continue;
+        }
+
+        final sanitized = WorkoutCompletion(
+          dayKey: parsed.dayKey,
+          completedAtMs: parsed.completedAtMs <= 0 ? DateTime.now().millisecondsSinceEpoch : parsed.completedAtMs,
+          difficultyRating: parsed.difficultyRating.clamp(1, 5),
+          area: parsed.area,
+          caloriesBurned: parsed.caloriesBurned,
+          exercises: parsed.exercises,
+        );
+
+        nextHistory.add(sanitized);
+        existingKeys.add(sanitized.dayKey);
+        addedCompletions++;
+      }
+
+      nextHistory.sort((a, b) => a.dayKey.compareTo(b.dayKey));
+
+      final existingWeight = List<WorkoutWeightEntry>.from(existing.weightLog);
+      final existingWeightKeys = existingWeight.map((e) => e.atMs).toSet();
+      var addedWeights = 0;
+      var skippedWeights = 0;
+
+      if (rawWeights != null) {
+        for (final item in rawWeights) {
+          if (item is! Map) {
+            skippedWeights++;
+            continue;
+          }
+          final parsed = WorkoutWeightEntry.fromJson(Map<String, dynamic>.from(item));
+          if (_dateFromDayKey(parsed.dayKey) == null || parsed.weightKg <= 0 || parsed.atMs <= 0) {
+            skippedWeights++;
+            continue;
+          }
+          if (existingWeightKeys.contains(parsed.atMs)) {
+            skippedWeights++;
+            continue;
+          }
+          existingWeight.add(parsed);
+          existingWeightKeys.add(parsed.atMs);
+          addedWeights++;
+        }
+        existingWeight.sort((a, b) => a.atMs.compareTo(b.atMs));
+      }
+
+      state = state.copyWith(
+        workout: existing.copyWith(
+          history: nextHistory,
+          weightLog: existingWeight,
+        ),
+      );
+
+      // Non-blocking persist.
+      _saveUserStats();
+
+      return WorkoutHistoryImportResult.ok(
+        addedCompletions: addedCompletions,
+        skippedCompletions: skippedCompletions,
+        addedWeights: addedWeights,
+        skippedWeights: skippedWeights,
+      );
+    } catch (_) {
+      return const WorkoutHistoryImportResult.fail('Import failed (invalid JSON).');
     }
   }
 
@@ -706,7 +1576,14 @@ class UserNotifier extends StateNotifier<UserStats> {
       return;
     }
 
-    final startAt = DateTime.fromMillisecondsSinceEpoch(event.startAtMs);
+    final next = event.nextOccurrenceStartAt(DateTime.now());
+    if (next == null) {
+      // Non-repeating event already in the past.
+      unawaited(NotificationService.instance.cancelEventReminder(event.id));
+      return;
+    }
+
+    final startAt = next;
     unawaited(NotificationService.instance.scheduleEventReminder(
       eventId: event.id,
       title: event.title,
@@ -714,6 +1591,33 @@ class UserNotifier extends StateNotifier<UserStats> {
       allDay: event.allDay,
       hourIfAllDay: notifications.eventReminderHour,
       minutesBefore: event.remindMinutesBefore,
+    ));
+  }
+
+  void _syncHabitReminder(Habit habit) {
+    final notifications = _notificationSettings;
+
+    // Cancel unless all requirements are met.
+    if (!notifications.enabled || !notifications.habitReminder || !habit.remind || habit.archived) {
+      unawaited(NotificationService.instance.cancelHabitReminder(habit.id));
+      return;
+    }
+
+    final now = DateTime.now();
+    final today = _dayStart(now);
+    final todayKey = _dayKey(today);
+
+    final hour = notifications.habitReminderHour.clamp(0, 23);
+    final baseDay = habit.isCompletedForDayKey(todayKey) ? today.add(const Duration(days: 1)) : today;
+    var when = DateTime(baseDay.year, baseDay.month, baseDay.day, hour);
+    if (when.isBefore(now)) {
+      when = when.add(const Duration(days: 1));
+    }
+
+    unawaited(NotificationService.instance.scheduleHabitReminder(
+      habitId: habit.id,
+      title: habit.title,
+      when: when,
     ));
   }
 
@@ -727,6 +1631,9 @@ class UserNotifier extends StateNotifier<UserStats> {
     for (final e in state.userEvents) {
       _syncUserEventReminder(e);
     }
+    for (final h in state.habits) {
+      _syncHabitReminder(h);
+    }
   }
 
   // --- Calendar events ---
@@ -734,12 +1641,14 @@ class UserNotifier extends StateNotifier<UserStats> {
     final title = event.title.trim();
     if (title.isEmpty) return;
 
+    final cleaned = event.copyWith(title: title);
+
     final updated = List<UserEvent>.from(state.userEvents);
-    updated.add(event.copyWith(title: title));
+    updated.add(cleaned);
 
     state = state.copyWith(userEvents: updated);
     _saveUserStats();
-    _syncUserEventReminder(event);
+    _syncUserEventReminder(cleaned);
   }
 
   void updateUserEvent(UserEvent event) {
@@ -777,10 +1686,61 @@ class UserNotifier extends StateNotifier<UserStats> {
       title: trimmed,
       createdAtMs: now,
       archived: false,
-      completedDays: const [],
+      completions: const [],
     );
 
     state = state.copyWith(habits: [...state.habits, h]);
+    _saveUserStats();
+  }
+
+  /// Bulk-create habits.
+  ///
+  /// Used by the Habits "Templates" UI to add common habit sets efficiently.
+  ///
+  /// - Trims and ignores empty titles.
+  /// - De-dupes against existing habits by case-insensitive title.
+  /// - Optionally applies a shared [tag] to each created habit.
+  /// - Persists once.
+  void addHabitsBulk(Iterable<String> titles, {String? tag}) {
+    String? sanitizeTag(String? raw) {
+      if (raw == null) return null;
+      final t = raw.trim();
+      if (t.isEmpty) return null;
+      const maxLen = 28;
+      return t.length > maxLen ? t.substring(0, maxLen) : t;
+    }
+
+    final cleanedTitles = <String>[];
+    for (final t in titles) {
+      final s = t.trim();
+      if (s.isEmpty) continue;
+      cleanedTitles.add(s);
+    }
+    if (cleanedTitles.isEmpty) return;
+
+    final existingLower = state.habits.map((h) => h.title.trim().toLowerCase()).toSet();
+    final appliedTag = sanitizeTag(tag);
+    final tags = appliedTag == null ? const <String>[] : <String>[appliedTag];
+
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final created = <Habit>[];
+    for (final t in cleanedTitles) {
+      final key = t.toLowerCase();
+      if (existingLower.contains(key)) continue;
+      existingLower.add(key);
+      created.add(Habit(
+        id: _uuid.v4(),
+        title: t,
+        createdAtMs: now,
+        archived: false,
+        tags: tags,
+        completions: const [],
+      ));
+    }
+
+    if (created.isEmpty) return;
+
+    state = state.copyWith(habits: [...state.habits, ...created]);
     _saveUserStats();
   }
 
@@ -795,17 +1755,30 @@ class UserNotifier extends StateNotifier<UserStats> {
     final h = habits[idx];
     if (h.archived) return;
 
-    final completed = List<int>.from(h.completedDays);
-    if (completed.contains(key)) {
-      completed.removeWhere((k) => k == key);
-    } else {
-      completed.add(key);
-    }
-    completed.sort();
-    habits[idx] = h.copyWith(completedDays: completed);
+    // Requirement: once marked as done for a date, it cannot be undone.
+    if (h.isCompletedForDayKey(key)) return;
+
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final updated = List<HabitCompletion>.from(h.completions);
+    updated.add(HabitCompletion(dayKey: key, completedAtMs: now));
+    // Keep stable ordering.
+    updated.sort((a, b) => a.dayKey.compareTo(b.dayKey));
+    habits[idx] = h.copyWith(completions: updated);
 
     state = state.copyWith(habits: habits);
+
+    if (state.principles.isNotEmpty) {
+      final res = DoctrineService.evaluateOnHabitCompletion(
+        principles: state.principles,
+        habit: habits[idx],
+        dayKey: key,
+        nowMs: now,
+        uuid: _uuid.v4,
+      );
+      _applyDoctrineEvaluationResult(res, nowMs: now, persist: false);
+    }
     _saveUserStats();
+    _syncHabitReminder(habits[idx]);
   }
 
   void archiveHabit(String habitId, {required bool archived}) {
@@ -816,6 +1789,7 @@ class UserNotifier extends StateNotifier<UserStats> {
     habits[idx] = habits[idx].copyWith(archived: archived);
     state = state.copyWith(habits: habits);
     _saveUserStats();
+    _syncHabitReminder(habits[idx]);
   }
 
   void deleteHabit(String habitId) {
@@ -824,6 +1798,558 @@ class UserNotifier extends StateNotifier<UserStats> {
 
     final habits = List<Habit>.from(state.habits)..removeAt(idx);
     state = state.copyWith(habits: habits);
+    _saveUserStats();
+    unawaited(NotificationService.instance.cancelHabitReminder(habitId));
+  }
+
+  void setHabitReminder(String habitId, {required bool remind}) {
+    final idx = state.habits.indexWhere((h) => h.id == habitId);
+    if (idx < 0) return;
+
+    final habits = List<Habit>.from(state.habits);
+    final prev = habits[idx];
+    if (prev.remind == remind) return;
+
+    habits[idx] = prev.copyWith(remind: remind);
+    state = state.copyWith(habits: habits);
+    _saveUserStats();
+    _syncHabitReminder(habits[idx]);
+  }
+
+  void setHabitTags(String habitId, List<String> tags) {
+    final idx = state.habits.indexWhere((h) => h.id == habitId);
+    if (idx < 0) return;
+
+    const maxTags = 12;
+    const maxLen = 28;
+
+    final cleaned = <String>[];
+    final seenLower = <String>{};
+    for (final t in tags) {
+      final s = t.trim();
+      if (s.isEmpty) continue;
+      final clipped = s.length > maxLen ? s.substring(0, maxLen) : s;
+      final key = clipped.toLowerCase();
+      if (seenLower.contains(key)) continue;
+      seenLower.add(key);
+      cleaned.add(clipped);
+      if (cleaned.length >= maxTags) break;
+    }
+
+    final habits = List<Habit>.from(state.habits);
+    habits[idx] = habits[idx].copyWith(tags: cleaned);
+    state = state.copyWith(habits: habits);
+    _saveUserStats();
+  }
+
+  void addHabitTag(String habitId, String tag) {
+    final idx = state.habits.indexWhere((h) => h.id == habitId);
+    if (idx < 0) return;
+
+    setHabitTags(habitId, [...state.habits[idx].tags, tag]);
+  }
+
+  void removeHabitTag(String habitId, String tag) {
+    final idx = state.habits.indexWhere((h) => h.id == habitId);
+    if (idx < 0) return;
+
+    final next = List<String>.from(state.habits[idx].tags);
+    next.removeWhere((t) => t.toLowerCase() == tag.trim().toLowerCase());
+    setHabitTags(habitId, next);
+  }
+
+  void setHabitNotes(String habitId, String? notes) {
+    final idx = state.habits.indexWhere((h) => h.id == habitId);
+    if (idx < 0) return;
+
+    final cleaned = notes?.trim();
+    final normalized = (cleaned == null || cleaned.isEmpty) ? null : cleaned;
+
+    final habits = List<Habit>.from(state.habits);
+    final prev = habits[idx];
+    if (prev.notes == normalized) return;
+
+    habits[idx] = prev.copyWith(notes: normalized);
+    state = state.copyWith(habits: habits);
+    _saveUserStats();
+  }
+
+  // --- Habit intents (build/break writing) ---
+  void addHabitIntent({required String kind, required String text}) {
+    final k = kind.trim().toLowerCase();
+    final t = text.trim();
+    if (t.isEmpty) return;
+    if (k != 'build' && k != 'break') return;
+
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final intent = HabitIntent(
+      id: _uuid.v4(),
+      text: t,
+      kind: k,
+      createdAtMs: now,
+      archived: false,
+    );
+
+    // Bound list size defensively.
+    const maxIntents = 200;
+    final next = [...state.habitIntents, intent];
+    final bounded = next.length > maxIntents ? next.sublist(next.length - maxIntents) : next;
+    state = state.copyWith(habitIntents: bounded);
+    _saveUserStats();
+  }
+
+  void archiveHabitIntent(String intentId, {required bool archived}) {
+    final idx = state.habitIntents.indexWhere((i) => i.id == intentId);
+    if (idx < 0) return;
+    final intents = List<HabitIntent>.from(state.habitIntents);
+    intents[idx] = intents[idx].copyWith(archived: archived);
+    state = state.copyWith(habitIntents: intents);
+    _saveUserStats();
+  }
+
+  void deleteHabitIntent(String intentId) {
+    final idx = state.habitIntents.indexWhere((i) => i.id == intentId);
+    if (idx < 0) return;
+    final intents = List<HabitIntent>.from(state.habitIntents)..removeAt(idx);
+    state = state.copyWith(habitIntents: intents);
+    _saveUserStats();
+  }
+
+  void convertHabitIntentToHabit(String intentId) {
+    final idx = state.habitIntents.indexWhere((i) => i.id == intentId);
+    if (idx < 0) return;
+    final intent = state.habitIntents[idx];
+    if (intent.kind != 'build') return;
+
+    addHabit(intent.text);
+    // Archive instead of deleting (keeps history of what you wanted).
+    archiveHabitIntent(intentId, archived: true);
+  }
+
+  void convertHabitIntentToPrinciple(String intentId, {int strictness = 3}) {
+    final idx = state.habitIntents.indexWhere((i) => i.id == intentId);
+    if (idx < 0) return;
+    final intent = state.habitIntents[idx];
+    if (intent.kind != 'break') return;
+
+    // Phrase it as a "don't" statement so the interpreter has a chance to match.
+    addPrinciple(title: "Don't ${intent.text}", strictness: strictness);
+    archiveHabitIntent(intentId, archived: true);
+  }
+
+  // --- Doctrine (Principles) ---
+  void addPrinciple({
+    required String title,
+    String? notes,
+    int strictness = 3,
+  }) {
+    final t = title.trim();
+    if (t.isEmpty) return;
+    final s = strictness.clamp(1, 5);
+
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final interpretation = DoctrineService.interpretPrinciple(
+      text: t,
+      habits: state.habits,
+    );
+
+    final p = Principle(
+      id: _uuid.v4(),
+      title: t,
+      notes: notes?.trim().isEmpty == true ? null : notes?.trim(),
+      strictness: s,
+      active: true,
+      createdAtMs: now,
+      rule: interpretation.rule,
+      lastTriggeredAtMs: null,
+      lastNotifiedAtMs: null,
+    );
+
+    state = state.copyWith(principles: [...state.principles, p]);
+
+    final entry = AiInboxMessage(
+      id: _uuid.v4(),
+      text: 'Doctrine added: ${p.title}\n\n${interpretation.summary}',
+      createdAtMs: now,
+      read: false,
+    );
+    state = state.copyWith(
+      pendingAiMessage: entry.text,
+      pendingAiMessageAtMs: now,
+      aiInbox: [entry, ...state.aiInbox].take(200).toList(),
+    );
+
+    _saveUserStats();
+  }
+
+  void setPrincipleActive(String principleId, {required bool active}) {
+    final idx = state.principles.indexWhere((p) => p.id == principleId);
+    if (idx < 0) return;
+    final next = List<Principle>.from(state.principles);
+    next[idx] = next[idx].copyWith(active: active);
+    state = state.copyWith(principles: next);
+    _saveUserStats();
+  }
+
+  void deletePrinciple(String principleId) {
+    final idx = state.principles.indexWhere((p) => p.id == principleId);
+    if (idx < 0) return;
+    final principles = List<Principle>.from(state.principles)..removeAt(idx);
+    final events = state.principleEvents.where((e) => e.principleId != principleId).toList();
+    state = state.copyWith(principles: principles, principleEvents: events);
+    _saveUserStats();
+  }
+
+  // --- Workout ---
+  void updateWorkoutProfile({
+    double? heightCm,
+    double? weightKg,
+    double? goalHeightCm,
+    double? goalWeightKg,
+    WorkoutDisability? disability,
+    List<int>? workoutDays,
+    List<int>? restDays,
+    bool scheduleCoachMessage = true,
+  }) {
+    final p = state.workout.profile;
+
+    List<int> sanitizeWeekdays(List<int> input) {
+      return input.where((d) => d >= 1 && d <= 7).toSet().toList()..sort();
+    }
+
+    ({List<int> workoutDays, List<int> restDays}) normalizeSchedule({
+      required List<int> baseWorkoutDays,
+      required List<int> baseRestDays,
+    }) {
+      // Mirrors the safety + compatibility rules in WorkoutProfile.fromJson.
+      var w = sanitizeWeekdays(baseWorkoutDays);
+      var r = sanitizeWeekdays(baseRestDays);
+
+      if (w.isEmpty && r.isEmpty) {
+        w = const [1, 2, 3, 4, 5, 6];
+        r = const [7];
+      } else if (w.isEmpty && r.isNotEmpty) {
+        final restSet = r.toSet();
+        w = [for (var i = 1; i <= 7; i++) if (!restSet.contains(i)) i];
+      } else if (w.isNotEmpty && r.isEmpty) {
+        final wSet = w.toSet();
+        r = [for (var i = 1; i <= 7; i++) if (!wSet.contains(i)) i];
+        if (r.isEmpty) r = const [7];
+      }
+
+      // Ensure no overlap (rest wins).
+      final restSet = r.toSet();
+      w = w.where((d) => !restSet.contains(d)).toSet().toList()..sort();
+      r = restSet.toList()..sort();
+
+      // Safety: never allow an empty workout schedule.
+      if (w.isEmpty) {
+        w = const [1, 3, 5];
+        r = [2, 4, 6, 7];
+      }
+
+      // Safety: keep at least one rest day.
+      if (r.isEmpty) {
+        r = const [7];
+        w = w.where((d) => d != 7).toSet().toList()..sort();
+        if (w.isEmpty) {
+          w = const [1, 3, 5];
+          r = [2, 4, 6, 7];
+        }
+      }
+
+      return (workoutDays: w, restDays: r);
+    }
+
+    String daysLabel(List<int> days) {
+      const names = {
+        1: 'Mon',
+        2: 'Tue',
+        3: 'Wed',
+        4: 'Thu',
+        5: 'Fri',
+        6: 'Sat',
+        7: 'Sun',
+      };
+      final shown = days.where((d) => names.containsKey(d)).map((d) => names[d]!).toList();
+      return shown.isEmpty ? '--' : shown.join(', ');
+    }
+
+    final prevWorkoutDays = p.workoutDays;
+    final prevRestDays = p.restDays;
+
+    // If schedule is being edited, normalize it so it stays valid.
+    final scheduleMaybeChanged = workoutDays != null || restDays != null;
+    final baseW = workoutDays ?? p.workoutDays;
+    final baseR = restDays ?? p.restDays;
+    final normalized = scheduleMaybeChanged
+        ? normalizeSchedule(baseWorkoutDays: baseW, baseRestDays: baseR)
+        : (workoutDays: p.workoutDays, restDays: p.restDays);
+
+    final nextProfile = p.copyWith(
+      heightCm: heightCm,
+      weightKg: weightKg,
+      goalHeightCm: goalHeightCm,
+      goalWeightKg: goalWeightKg,
+      disability: disability,
+      workoutDays: scheduleMaybeChanged ? normalized.workoutDays : workoutDays,
+      restDays: scheduleMaybeChanged ? normalized.restDays : restDays,
+    );
+
+    state = state.copyWith(
+      workout: state.workout.copyWith(profile: nextProfile),
+    );
+
+    // “AI coach” feedback via inbox when schedule changes.
+    if (scheduleMaybeChanged && scheduleCoachMessage) {
+      final wChanged = prevWorkoutDays.toSet().difference(nextProfile.workoutDays.toSet()).isNotEmpty ||
+          nextProfile.workoutDays.toSet().difference(prevWorkoutDays.toSet()).isNotEmpty;
+      final rChanged = prevRestDays.toSet().difference(nextProfile.restDays.toSet()).isNotEmpty ||
+          nextProfile.restDays.toSet().difference(prevRestDays.toSet()).isNotEmpty;
+
+      if (wChanged || rChanged) {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final entry = AiInboxMessage(
+          id: _uuid.v4(),
+          text: 'Workout schedule updated.\n\nTraining days: ${daysLabel(nextProfile.workoutDays)}\nRest days: ${daysLabel(nextProfile.restDays)}\n\nTip: protect rest days—your next training day will feel stronger.',
+          createdAtMs: now,
+          read: false,
+        );
+
+        state = state.copyWith(
+          pendingAiMessage: entry.text,
+          pendingAiMessageAtMs: now,
+          aiInbox: [entry, ...state.aiInbox].take(200).toList(),
+        );
+      }
+    }
+    _saveUserStats();
+  }
+
+  /// Quick-toggle a weekday between workout and rest.
+  ///
+  /// This is intended for lightweight UI toggles (e.g. a weekly schedule row),
+  /// so it defaults to *not* spamming the AI inbox with a coach message.
+  void toggleWorkoutScheduleDay(int weekday, {bool scheduleCoachMessage = false}) {
+    if (weekday < 1 || weekday > 7) return;
+
+    final p = state.workout.profile;
+    final w = p.workoutDays.toSet();
+    final r = p.restDays.toSet();
+
+    final isRest = r.contains(weekday);
+    if (isRest) {
+      // Make it a workout day.
+      r.remove(weekday);
+      w.add(weekday);
+    } else {
+      // Make it a rest day.
+      w.remove(weekday);
+      r.add(weekday);
+    }
+
+    // Rest wins if overlap.
+    w.removeAll(r);
+
+    // Keep at least 1 rest day: if user removed the last rest day, move rest
+    // to a different day (prefer weekend), not the day they just toggled.
+    if (r.isEmpty) {
+      const fallback = [7, 6, 5, 4, 3, 2, 1];
+      final picked = fallback.firstWhere((d) => d != weekday, orElse: () => 7);
+      r.add(picked);
+      w.remove(picked);
+    }
+
+    // Keep at least 1 workout day.
+    if (w.isEmpty) {
+      const fallback = [1, 3, 5, 2, 4, 6, 7];
+      final picked = fallback.firstWhere((d) => !r.contains(d), orElse: () => 1);
+      w.add(picked);
+      r.remove(picked);
+    }
+
+    updateWorkoutProfile(
+      workoutDays: w.toList()..sort(),
+      restDays: r.toList()..sort(),
+      scheduleCoachMessage: scheduleCoachMessage,
+    );
+  }
+
+  void logWorkoutWeight(double weightKg, {DateTime? day}) {
+    final w = weightKg;
+    if (w <= 0) return;
+
+    final d = _dayStart(day ?? DateTime.now());
+    final key = _dayKey(d);
+    final now = DateTime.now().millisecondsSinceEpoch;
+
+    final entry = WorkoutWeightEntry(dayKey: key, weightKg: w, atMs: now);
+
+    final existing = List<WorkoutWeightEntry>.from(state.workout.weightLog)
+      ..add(entry);
+    existing.sort((a, b) => a.atMs.compareTo(b.atMs));
+
+    final nextProfile = state.workout.profile.copyWith(weightKg: w);
+    state = state.copyWith(
+      workout: state.workout.copyWith(profile: nextProfile, weightLog: existing),
+    );
+    _saveUserStats();
+  }
+
+  bool hasCompletedWorkoutForDay({DateTime? day}) {
+    final d = _dayStart(day ?? DateTime.now());
+    final key = _dayKey(d);
+    return state.workout.history.any((h) => h.dayKey == key);
+  }
+
+  void setWorkoutExerciseSubstitution(
+    String baseExerciseName, {
+    required String? substituteExerciseName,
+  }) {
+    final base = baseExerciseName.trim();
+    if (base.isEmpty) return;
+
+    final sub = substituteExerciseName?.trim();
+
+    final next = Map<String, String>.from(state.workout.exerciseSubstitutions);
+    if (sub == null || sub.isEmpty || sub == base) {
+      next.remove(base);
+    } else {
+      next[base] = sub;
+    }
+
+    state = state.copyWith(
+      workout: state.workout.copyWith(exerciseSubstitutions: next),
+    );
+    _saveUserStats();
+  }
+
+  void recordWorkoutCompletion({
+    required int difficultyRating,
+    DateTime? day,
+  }) {
+    final d = _dayStart(day ?? DateTime.now());
+    final key = _dayKey(d);
+    if (state.workout.history.any((h) => h.dayKey == key)) return;
+
+    final diff = difficultyRating.clamp(1, 5);
+    final workout = state.workout;
+    final basePlan = WorkoutPlanService.generateTodayPlan(today: d, workout: workout);
+    final plan = WorkoutPlanService.applyExerciseSubstitutions(
+      plan: basePlan,
+      substitutions: workout.exerciseSubstitutions,
+    );
+
+    final latestWeight = workout.weightLog.isEmpty
+        ? null
+        : (workout.weightLog.toList()..sort((a, b) => b.atMs.compareTo(a.atMs))).first;
+    final weightKg = workout.profile.weightKg ?? latestWeight?.weightKg ?? 70.0;
+
+    final allExercises = [...plan.warmup, ...plan.exercises];
+    final calories = WorkoutPlanService.estimateCalories(weightKg: weightKg, allExercises: allExercises);
+
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final completion = WorkoutCompletion(
+      dayKey: key,
+      completedAtMs: now,
+      difficultyRating: diff,
+      area: plan.area,
+      caloriesBurned: calories,
+      exercises: allExercises,
+    );
+
+    final nextHistory = List<WorkoutCompletion>.from(workout.history)..add(completion);
+    nextHistory.sort((a, b) => a.dayKey.compareTo(b.dayKey));
+
+    final nextIntensity = Map<String, int>.from(workout.intensityByArea);
+    final curIntensity = workout.intensityForArea(plan.area);
+
+    // --- Progressive overload & recovery (deload) ---
+    // Heuristics:
+    // - If you are training frequently AND reporting high difficulty, schedule
+    //   a short deload (reduced effective intensity for the next 2 sessions).
+    // - If you are consistent and things feel easy, add a small bonus bump.
+    final recentDesc = nextHistory.toList()..sort((a, b) => b.completedAtMs.compareTo(a.completedAtMs));
+    final recent14 = recentDesc.take(14).toList(growable: false);
+    final avgDifficulty14 = recent14.isEmpty
+        ? 0.0
+        : (recent14.fold<int>(0, (s, e) => s + e.difficultyRating) / recent14.length);
+    final uniqueDays14 = recent14.map((e) => e.dayKey).toSet().length;
+    final freq14 = uniqueDays14 / 14.0;
+
+    final nowDayKey = key;
+    final start7Key = _dayKey(_dayStart(d.subtract(const Duration(days: 6))));
+    final uniqueDays7 = recent14.where((e) => e.dayKey >= start7Key && e.dayKey <= nowDayKey).map((e) => e.dayKey).toSet().length;
+
+    var deloadRemaining = workout.deloadRemainingSessions;
+    if (deloadRemaining > 0) {
+      deloadRemaining = max(0, deloadRemaining - 1);
+    }
+
+    // Trigger deload only when we have enough data (avoid first-week surprises).
+    if (deloadRemaining == 0 && recent14.length >= 6 && avgDifficulty14 >= 4.0 && freq14 >= 0.5) {
+      deloadRemaining = 2;
+    }
+
+    var bonus = 0;
+    if (deloadRemaining == 0 && recent14.length >= 4 && uniqueDays7 >= 3 && avgDifficulty14 > 0 && avgDifficulty14 <= 2.4 && diff <= 2) {
+      bonus = 1;
+    }
+
+    final adapted = WorkoutPlanService.nextIntensity(current: curIntensity, difficultyRating: diff);
+    if (plan.area != 'rest') {
+      nextIntensity[plan.area] = (adapted + bonus).clamp(1, 5);
+    }
+
+    state = state.copyWith(
+      workout: workout.copyWith(
+        history: nextHistory,
+        intensityByArea: nextIntensity,
+        deloadRemainingSessions: deloadRemaining,
+      ),
+    );
+
+    // Workout difficulty increases fatigue.
+    final gain = FatigueService.fatigueGainForWorkoutDifficulty(diff);
+    if (gain > 0) {
+      state = state.copyWith(
+        fatigue: FatigueService.clamp(state.fatigue + gain, maxFatigue: state.maxFatigue),
+      );
+    }
+
+    // Deterministic unlocks (jobs/titles), including workout streak milestones.
+    // Run before the workout completion summary so the workout summary remains
+    // the most recent pending AI message.
+    _evaluateAchievementUnlocks(nowMs: now);
+
+    // “AI coach” completion summary.
+    final summaryNow = DateTime.now().millisecondsSinceEpoch;
+    final areaLabel = plan.area == 'rest' ? 'Rest day' : plan.area;
+    final intensityText = plan.area == 'rest'
+        ? 'Recovery day — no intensity change.'
+        : 'Next ${plan.area} intensity: ${(nextIntensity[plan.area] ?? workout.intensityForArea(plan.area)).clamp(1, 5)}/5';
+    final entry = AiInboxMessage(
+      id: _uuid.v4(),
+      text: 'Workout complete!\n\n$areaLabel • ${calories.toStringAsFixed(0)} kcal (est.) • difficulty $diff/5\n$intensityText\n\nTip: if difficulty was 4–5, keep tomorrow lighter or stretch extra.',
+      createdAtMs: summaryNow,
+      read: false,
+    );
+    state = state.copyWith(
+      pendingAiMessage: entry.text,
+      pendingAiMessageAtMs: summaryNow,
+      aiInbox: [entry, ...state.aiInbox].take(200).toList(),
+    );
+
+    if (state.principles.isNotEmpty) {
+      final res = DoctrineService.evaluateOnWorkoutCompletion(
+        principles: state.principles,
+        completion: completion,
+        nowMs: summaryNow,
+        uuid: _uuid.v4,
+      );
+      _applyDoctrineEvaluationResult(res, nowMs: summaryNow, persist: false);
+    }
+
     _saveUserStats();
   }
 
@@ -851,44 +2377,74 @@ class UserNotifier extends StateNotifier<UserStats> {
 
       if (periods > 0) {
         final hpRecovery = (state.maxHp * 0.1 * periods).floor();
-        final mpRecovery = (state.maxMp * 0.1 * periods).floor();
+        final mpMult = FatigueService.mpRecoveryMultiplier(state.fatigue, maxFatigue: state.maxFatigue);
+        final mpRecovery = (state.maxMp * 0.1 * periods * mpMult).floor();
+
+        var nextFatigue = state.fatigue;
+        if (!_hasRunningFocusSession(state)) {
+          nextFatigue = FatigueService.applyOfflineIdleRecovery(
+            fatigue: nextFatigue,
+            periods: periods,
+            maxFatigue: state.maxFatigue,
+          );
+        }
 
         state = state.copyWith(
           hp: min(state.maxHp, state.hp + hpRecovery),
           mp: min(state.maxMp, state.mp + mpRecovery),
+          fatigue: nextFatigue,
         );
         prefs.setString('lastRecoveryTime', (lastTime + periods * recoveryInterval).toString());
+
+        _didOfflineRecoveryThisRun = true;
       }
     }
-    _saveUserStats();
+    // HP/MP recovery is derived over time; persist locally but don't create Drive conflicts.
+    _saveUserStats(markDirtyForSync: false);
   }
 
   void _startRecoveryTimer() {
     if (!mounted) return;
+    if (_isTestEnv) return;
     _recoveryTimer?.cancel();
     _recoveryTimer = Timer.periodic(const Duration(minutes: 5), (timer) async {
        if (!mounted) {
          timer.cancel();
          return;
        }
-       // Only recover if not in combat (combat state logic to be added later if needed)
-       // For now, mirroring simpler logic
+      // Apply periodic recovery/penalties.
        _applyOverduePenalties();
 
       // Safety net: re-check unlocks periodically.
       _evaluateAchievementUnlocks();
        
        final hpRecovery = (state.maxHp * 0.1).floor();
-       final mpRecovery = (state.maxMp * 0.1).floor();
-       
-       if (state.hp < state.maxHp || state.mp < state.maxMp) {
+       final mpRecoveryRaw = (state.maxMp * 0.1).floor();
+      final mpMult = FatigueService.mpRecoveryMultiplier(state.fatigue, maxFatigue: state.maxFatigue);
+       final mpRecovery = max(0, (mpRecoveryRaw * mpMult).round());
+
+       final hasRunning = _hasRunningFocusSession(state);
+         final fatigueRecovery = hasRunning
+           ? 0
+           : FatigueService.fatigueRecoveryPerIdleTick(state.fatigue, maxFatigue: state.maxFatigue);
+
+       final nextHp = (state.hp < state.maxHp) ? min(state.maxHp, state.hp + hpRecovery) : state.hp;
+       final nextMp = (state.mp < state.maxMp) ? min(state.maxMp, state.mp + mpRecovery) : state.mp;
+       final nextFatigue = (fatigueRecovery > 0)
+           ? FatigueService.clamp(state.fatigue - fatigueRecovery, maxFatigue: state.maxFatigue)
+           : state.fatigue;
+
+       final changed = nextHp != state.hp || nextMp != state.mp || nextFatigue != state.fatigue;
+       if (changed) {
          state = state.copyWith(
-           hp: min(state.maxHp, state.hp + hpRecovery),
-           mp: min(state.maxMp, state.mp + mpRecovery),
+           hp: nextHp,
+           mp: nextMp,
+           fatigue: nextFatigue,
          );
          final prefs = await SharedPreferences.getInstance();
          prefs.setString('lastRecoveryTime', DateTime.now().millisecondsSinceEpoch.toString());
-         _saveUserStats();
+         // Derived background recovery: persist locally but don't mark sync-dirty.
+         _saveUserStats(markDirtyForSync: false);
        }
     });
   }
@@ -900,6 +2456,45 @@ class UserNotifier extends StateNotifier<UserStats> {
       pendingAiMessageAtMs: null,
     );
     _saveUserStats();
+  }
+
+  /// Adds a message to the AI inbox.
+  ///
+  /// This is intentionally "dumb": it does not call any AI provider.
+  /// It's just a safe, bounded write to the inbox + persistence.
+  void pushAiInboxMessage(
+    String text, {
+    int? nowMs,
+    bool read = false,
+    bool setPending = false,
+    bool persist = true,
+  }) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return;
+    final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+
+    final entry = AiInboxMessage(
+      id: _uuid.v4(),
+      text: trimmed,
+      createdAtMs: now,
+      read: read,
+    );
+
+    var next = state.copyWith(
+      aiInbox: [entry, ...state.aiInbox].take(200).toList(growable: false),
+    );
+
+    if (setPending) {
+      next = next.copyWith(
+        pendingAiMessage: entry.text,
+        pendingAiMessageAtMs: now,
+      );
+    }
+
+    state = next;
+    if (persist) {
+      _saveUserStats();
+    }
   }
 
   void markAiInboxMessageRead(String id) {
@@ -1023,7 +2618,7 @@ class UserNotifier extends StateNotifier<UserStats> {
             id: m.id,
             title: m.title,
             description: 'Created from skill: ${skill.title}',
-            reward: '$expReward XP',
+            reward: '$expReward pts',
             progress: m.completed ? 100 : 0,
             difficulty: 'B',
             priority: 'B',
@@ -1203,6 +2798,88 @@ class UserNotifier extends StateNotifier<UserStats> {
     );
   }
 
+  Stats _addWeights(Stats a, Stats b) {
+    return Stats(
+      str: a.str + b.str,
+      agi: a.agi + b.agi,
+      per: a.per + b.per,
+      intStat: a.intStat + b.intStat,
+      vit: a.vit + b.vit,
+    );
+  }
+
+  Stats _weightsFromRecentFocusHistory(UserStats current) {
+    final history = current.focus.history;
+    if (history.isEmpty) return _defaultTaskWeights();
+
+    final sinceMs = current.lastLevelUpAt ?? 0;
+    final since = history.where((h) => h.endedAt >= sinceMs).toList(growable: false);
+    final recent = since.isNotEmpty
+        ? since
+        : history.length <= 12
+            ? history
+            : history.sublist(history.length - 12);
+
+    var w = Stats(str: 0, agi: 0, per: 0, intStat: 0, vit: 0);
+    for (final h in recent) {
+      final title = (h.questTitle ?? '').trim();
+      final text = title.isNotEmpty ? title : h.questId;
+      final textScore = _scoreFromText(text);
+
+      final minutes = max(1, (h.totalMs / 60000).ceil());
+      // Roughly: every ~25 minutes counts as one weight "unit".
+      final timeFactor = max(1, (minutes / 25).ceil());
+
+      w = _addWeights(
+        w,
+        Stats(
+          str: textScore.str * timeFactor,
+          agi: textScore.agi * timeFactor,
+          per: textScore.per * timeFactor,
+          intStat: textScore.intStat * timeFactor,
+          vit: textScore.vit * timeFactor,
+        ),
+      );
+
+      switch ((h.difficulty ?? '').toUpperCase()) {
+        case 'S':
+          w = _addWeights(w, Stats(str: 2, agi: 0, per: 1, intStat: 0, vit: 2));
+          break;
+        case 'A':
+          w = _addWeights(w, Stats(str: 1, agi: 0, per: 2, intStat: 0, vit: 1));
+          break;
+        case 'B':
+          w = _addWeights(w, Stats(str: 1, agi: 1, per: 1, intStat: 0, vit: 1));
+          break;
+        case 'C':
+          w = _addWeights(w, Stats(str: 0, agi: 0, per: 1, intStat: 2, vit: 0));
+          break;
+        case 'D':
+          w = _addWeights(w, Stats(str: 0, agi: 1, per: 0, intStat: 1, vit: 0));
+          break;
+      }
+    }
+
+    return Stats(
+      str: max(1, w.str),
+      agi: max(1, w.agi),
+      per: max(1, w.per),
+      intStat: max(1, w.intStat),
+      vit: max(1, w.vit),
+    );
+  }
+
+  int _maxFatigueForLevelWithSettings(int level, {required AiDirectorSettings director}) {
+    // Starts at a configurable baseline and grows with progression.
+    // Bound it to keep the UI readable and avoid runaway values.
+    final l = max(1, level);
+    final base = director.fatigueCapBase.clamp(10, 2000);
+    final per = director.fatigueCapPerLevel.clamp(0, 100);
+    final maxCap = director.fatigueCapMax.clamp(base, 5000);
+    final cap = base + (l - 1) * per;
+    return cap.clamp(base, maxCap);
+  }
+
   UserStats _autoAllocateStatPoints(UserStats current, int points) {
     if (points <= 0) return current;
 
@@ -1292,6 +2969,16 @@ class UserNotifier extends StateNotifier<UserStats> {
     final userBonusStatPoints = (newLevel % 5 == 0) ? 1 : 0;
     final expNeeded = max(currentStats.expToNextLevel + 1, (currentStats.expToNextLevel * 1.10).ceil());
 
+    // "AI director" weights: use in-level quest completion weights, plus
+    // focus-history-based weights since the last level-up.
+    final historyWeights = _weightsFromRecentFocusHistory(currentStats);
+    final combinedWeights = _addWeights(currentStats.levelTaskWeights, historyWeights);
+
+    final nextMaxFatigue = max(
+      currentStats.maxFatigue,
+      _maxFatigueForLevelWithSettings(newLevel, director: currentStats.focus.settings.aiDirector),
+    );
+
     // Trigger level-up modal (UI copy uses these fields).
     ref.read(levelUpProvider.notifier).triggerLevelUp(
       newLevel,
@@ -1305,6 +2992,9 @@ class UserNotifier extends StateNotifier<UserStats> {
       expToNextLevel: expNeeded,
       statPoints: currentStats.statPoints + userBonusStatPoints,
       lastLevelUpAt: DateTime.now().millisecondsSinceEpoch,
+      maxFatigue: nextMaxFatigue,
+      // Feed the allocation engine with combined weights.
+      levelTaskWeights: combinedWeights,
     );
 
     return _autoAllocateStatPoints(leveledStats, aiAutoPoints);
@@ -1431,10 +3121,20 @@ class UserNotifier extends StateNotifier<UserStats> {
       job: nextJob,
       title: nextTitle,
     );
+
+    // Persist onboarding completion immediately so the dashboard doesn't
+    // re-prompt on next launch even if stats load is slow.
+    if (name != null && name.trim().isNotEmpty) {
+      unawaited(() async {
+        final prefs = await _prefsBestEffort();
+        if (prefs == null) return;
+        await prefs.setBool(prefHasOnboardedName, true);
+      }());
+    }
     _saveUserStats();
   }
 
-  void addSkillGoal(String title, {String? description}) {
+  void addSkillGoal(String title, {String? description, int weeklyTargetMinutes = 120}) {
     final newSkill = SkillGoal(
       id: _uuid.v4(),
       title: title,
@@ -1442,18 +3142,20 @@ class UserNotifier extends StateNotifier<UserStats> {
       missions: [],
       level: 1,
       exp: 0,
+      weeklyTargetMinutes: weeklyTargetMinutes.clamp(0, 7 * 24 * 60),
     );
     state = state.copyWith(skills: [...state.skills, newSkill]);
     _saveUserStats();
   }
 
-  void updateSkillGoal(String skillId, {String? title, String? description}) {
+  void updateSkillGoal(String skillId, {String? title, String? description, int? weeklyTargetMinutes}) {
     final idx = state.skills.indexWhere((s) => s.id == skillId);
     if (idx == -1) return;
     final skill = state.skills[idx];
     final updated = skill.copyWith(
       title: title ?? skill.title,
       description: description ?? skill.description,
+      weeklyTargetMinutes: weeklyTargetMinutes?.clamp(0, 7 * 24 * 60),
     );
     final updatedSkills = List<SkillGoal>.from(state.skills);
     updatedSkills[idx] = updated;
@@ -1548,6 +3250,38 @@ class UserNotifier extends StateNotifier<UserStats> {
 
     state = state.copyWith(quests: updatedQuests);
     _syncQuestDueReminder(updatedQuest);
+    _saveUserStats();
+  }
+
+  /// Update multiple quests in a single state write + persistence save.
+  ///
+  /// Intended for bulk actions (archive, reassignment, reprioritize) to avoid
+  /// repeated disk writes and rebuilds.
+  void updateQuests(List<Quest> updated) {
+    if (updated.isEmpty) return;
+
+    final byId = <String, Quest>{
+      for (final q in updated) q.id: q,
+    };
+
+    bool changed = false;
+    final nextQuests = <Quest>[];
+    for (final q in state.quests) {
+      final replacement = byId[q.id];
+      if (replacement != null) {
+        nextQuests.add(replacement);
+        changed = true;
+      } else {
+        nextQuests.add(q);
+      }
+    }
+
+    if (!changed) return;
+
+    state = state.copyWith(quests: nextQuests);
+    for (final q in byId.values) {
+      _syncQuestDueReminder(q);
+    }
     _saveUserStats();
   }
 
@@ -1680,13 +3414,6 @@ class UserNotifier extends StateNotifier<UserStats> {
       }
     }
 
-    // Add items
-    if (quest.itemRewards != null) {
-      for (var item in quest.itemRewards!) {
-         newState = _addItemInternal(newState, item);
-      }
-    }
-
     final minutes = totalMinutes ?? (subMissions.isNotEmpty
         ? _focusedMinutesForQuestIds(subMissions.map((q) => q.id))
         : (quest.expectedMinutes ?? 1));
@@ -1694,16 +3421,19 @@ class UserNotifier extends StateNotifier<UserStats> {
     newState = newState.copyWith(levelTaskWeights: weighted);
 
     // Skill XP progression (independent from player XP).
-    int earnedXp = 0;
+    int rawEarnedXp = 0;
     if (earnedExpOverride != null) {
-      earnedXp = earnedExpOverride;
+      rawEarnedXp = earnedExpOverride;
     } else {
       final breakdown = _calculateMissionXpBreakdown(actualMinutes: minutes, quest: quest);
-      earnedXp = breakdown['total'] ?? 0;
+      rawEarnedXp = breakdown['total'] ?? 0;
     }
-    if (quest.skillId != null && earnedXp > 0) {
-      newState = _addSkillExpInternal(newState, quest.skillId!, earnedXp);
+    if (quest.skillId != null && rawEarnedXp > 0) {
+      // Skill progression is separate from player XP; we do not fatigue-nerf it.
+      newState = _addSkillExpInternal(newState, quest.skillId!, rawEarnedXp);
     }
+
+    final earnedXp = _applyFocusXpFatigue(rawEarnedXp);
 
     final parentId = quest.parentQuestId;
     state = newState;
@@ -1755,7 +3485,8 @@ class UserNotifier extends StateNotifier<UserStats> {
 
     final minutes = quest.expectedMinutes ?? 1;
     final breakdown = _calculateMissionXpBreakdown(actualMinutes: minutes, quest: quest);
-    final earnedXp = breakdown['total'] ?? 0;
+    final earnedXpRaw = breakdown['total'] ?? 0;
+    final earnedXp = _applyFocusXpFatigue(earnedXpRaw);
 
     final now = DateTime.now().millisecondsSinceEpoch;
     final manualLog = FocusSessionLogEntry(
@@ -1794,7 +3525,7 @@ class UserNotifier extends StateNotifier<UserStats> {
     completeQuest(
       questId,
       totalMinutes: minutes,
-      earnedExpOverride: earnedXp,
+      earnedExpOverride: earnedXpRaw,
     );
 
     // If this was a sub-mission, it may complete the parent.
@@ -1826,100 +3557,160 @@ class UserNotifier extends StateNotifier<UserStats> {
     return currentStats.copyWith(skills: updatedSkills);
   }
 
-  UserStats _addItemInternal(UserStats currentStats, InventoryItem item) {
-     final existingIndex = currentStats.inventory.indexWhere((i) => i.id == item.id);
-     List<InventoryItem> newInventory = List.from(currentStats.inventory);
-     
-     if (existingIndex != -1) {
-       final existing = newInventory[existingIndex];
-       newInventory[existingIndex] = InventoryItem(
-         id: existing.id,
-         name: existing.name,
-         type: existing.type,
-         rarity: existing.rarity,
-         description: existing.description,
-         quantity: existing.quantity + item.quantity,
-         stats: existing.stats,
-         value: existing.value,
-         imageUrl: existing.imageUrl,
-       );
-     } else {
-       newInventory.add(item);
-     }
-     return currentStats.copyWith(inventory: newInventory);
+  String addNote({required String title, required String body}) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final entry = NoteEntry(
+      id: _uuid.v4(),
+      title: title.trim(),
+      body: body,
+      createdAtMs: now,
+      updatedAtMs: now,
+    );
+    state = state.copyWith(notes: _prependBounded(state.notes, entry, maxLen: 500));
+    _saveUserStats();
+    return entry.id;
   }
 
-  /// Runs a one-tap fight and applies the result to state.
-  ///
-  /// This intentionally keeps combat instantaneous (no separate combat session state yet).
-  /// For deterministic behavior in tests, pass a seeded [rng].
-  CombatResult fightEnemy(CombatEnemy enemy, {Random? rng}) {
-    final result = CombatService.simulateFight(
-      player: state,
-      enemy: enemy,
-      rng: rng ?? _combatRng,
+  void updateNote(String id, {String? title, String? body}) {
+    final idx = state.notes.indexWhere((n) => n.id == id);
+    if (idx == -1) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+
+    final updated = List<NoteEntry>.from(state.notes);
+    updated[idx] = updated[idx].copyWith(
+      title: title?.trim(),
+      body: body,
+      updatedAtMs: now,
     );
-
-    if (!result.executed) {
-      return result;
-    }
-
-    var newState = state.copyWith(
-      hp: result.hpAfter,
-      mp: result.mpAfter,
-      gold: state.gold + result.goldGained,
-    );
-
-    for (final item in result.itemDrops) {
-      newState = _addItemInternal(newState, item);
-    }
-
-    if (result.equipmentDrops.isNotEmpty) {
-      final updatedEquipment = List<Equipment>.from(newState.equipment)..addAll(result.equipmentDrops);
-      newState = newState.copyWith(equipment: updatedEquipment);
-    }
-
-    state = newState;
+    state = state.copyWith(notes: updated);
     _saveUserStats();
+  }
 
-    if (result.expGained > 0) {
-      addExp(result.expGained);
-    } else {
+  void deleteNote(String id) {
+    final updated = state.notes.where((n) => n.id != id).toList(growable: false);
+    if (updated.length == state.notes.length) return;
+    state = state.copyWith(notes: updated);
+    _saveUserStats();
+  }
+
+  /// Upsert a diary entry by [date] (yyyy-mm-dd).
+  String upsertDiaryEntry({required String date, required String body}) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final normalizedDate = date.trim();
+    final existingIdx = state.diary.indexWhere((d) => d.date == normalizedDate);
+
+    final updated = List<DiaryEntry>.from(state.diary);
+    if (existingIdx != -1) {
+      updated[existingIdx] = updated[existingIdx].copyWith(
+        body: body,
+        updatedAtMs: now,
+      );
+      state = state.copyWith(diary: updated);
       _saveUserStats();
+      return updated[existingIdx].id;
     }
 
-    return result;
+    final entry = DiaryEntry(
+      id: _uuid.v4(),
+      date: normalizedDate,
+      body: body,
+      createdAtMs: now,
+      updatedAtMs: now,
+    );
+    state = state.copyWith(diary: _prependBounded(state.diary, entry, maxLen: 1000));
+    _saveUserStats();
+    return entry.id;
   }
 
-  /// Boosts a mission's progress as a side-effect of winning combat.
-  ///
-  /// This does NOT complete the quest and does NOT grant quest rewards.
-  /// The user can still complete the mission normally (usually via Focus).
-  ///
-  /// Returns the actual progress delta applied (0 if no change).
-  int boostQuestProgressFromCombat({
-    required String questId,
-    required CombatEnemy enemy,
-  }) {
-    final idx = state.quests.indexWhere((q) => q.id == questId);
-    if (idx == -1) return 0;
-
-    final quest = state.quests[idx];
-    if (quest.completed) return 0;
-
-    final boost = CombatService.missionProgressBoostForTier(enemy.tier);
-    if (boost <= 0) return 0;
-
-    final before = quest.progress;
-    final after = (before + boost).clamp(0, 100);
-    final delta = after - before;
-    if (delta == 0) return 0;
-
-    final updatedQuests = List<Quest>.from(state.quests);
-    updatedQuests[idx] = quest.copyWith(progress: after);
-    state = state.copyWith(quests: updatedQuests);
+  void deleteDiaryEntry(String id) {
+    final updated = state.diary.where((d) => d.id != id).toList(growable: false);
+    if (updated.length == state.diary.length) return;
+    state = state.copyWith(diary: updated);
     _saveUserStats();
-    return delta;
+  }
+
+  void clearDiaryEntries() {
+    if (state.diary.isEmpty) return;
+    state = state.copyWith(diary: const []);
+    _saveUserStats();
+  }
+
+  String createCustomAchievement({
+    required String title,
+    required String description,
+    Reward reward = Reward.none,
+  }) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final entry = CustomAchievement(
+      id: _uuid.v4(),
+      title: title.trim(),
+      description: description.trim(),
+      reward: reward,
+      createdAtMs: now,
+      completedAtMs: null,
+      rewardClaimedAtMs: null,
+    );
+    state = state.copyWith(customAchievements: _prependBounded(state.customAchievements, entry, maxLen: 500));
+    _saveUserStats();
+    return entry.id;
+  }
+
+  void completeCustomAchievement(String id) {
+    final idx = state.customAchievements.indexWhere((a) => a.id == id);
+    if (idx == -1) return;
+    final existing = state.customAchievements[idx];
+    if (existing.completedAtMs != null) return;
+
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final updated = List<CustomAchievement>.from(state.customAchievements);
+    updated[idx] = existing.copyWith(completedAtMs: now);
+    state = state.copyWith(customAchievements: updated);
+    _saveUserStats();
+  }
+
+  void claimCustomAchievementReward(String id) {
+    final idx = state.customAchievements.indexWhere((a) => a.id == id);
+    if (idx == -1) return;
+    final existing = state.customAchievements[idx];
+    if (existing.completedAtMs == null) return;
+    if (existing.rewardClaimedAtMs != null) return;
+
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final updated = List<CustomAchievement>.from(state.customAchievements);
+    updated[idx] = existing.copyWith(rewardClaimedAtMs: now);
+
+    // Apply reward.
+    state = state.copyWith(
+      customAchievements: updated,
+      gold: state.gold + existing.reward.gold,
+    );
+    _saveUserStats();
+
+    if (existing.reward.xp > 0) {
+      addExp(existing.reward.xp);
+    }
+  }
+
+  void deleteCustomAchievement(String id) {
+    final updated = state.customAchievements.where((a) => a.id != id).toList(growable: false);
+    if (updated.length == state.customAchievements.length) return;
+    state = state.copyWith(customAchievements: updated);
+    _saveUserStats();
+  }
+
+  void updateDistractionControls(DistractionControlSettings settings) {
+    state = state.copyWith(distractionControls: settings);
+    _saveUserStats();
+
+    unawaited(FocusShieldService.instance.applyConfig(settings));
+    final session = _currentNonAbandonedOpenSession();
+    final running = session != null && session.status == 'running' && state.focus.activeSessionId != null;
+    unawaited(FocusShieldService.instance.setFocusActive(running));
+  }
+
+  void updateUiSettings(UiSettings settings) {
+    state = state.copyWith(ui: settings);
+    _saveUserStats();
   }
 
   bool startFocus(String questId, {String? heading}) {
@@ -1977,6 +3768,7 @@ class UserNotifier extends StateNotifier<UserStats> {
                     createdAt: s.createdAt,
                     status: 'paused',
                   segments: segments,
+                  distractions: s.distractions,
                   deviceId: s.deviceId,
                   deviceLabel: s.deviceLabel,
                   lastHeartbeatAtMs: s.lastHeartbeatAtMs,
@@ -2015,6 +3807,7 @@ class UserNotifier extends StateNotifier<UserStats> {
             createdAt: existing.createdAt,
             status: 'running',
           segments: segments,
+          distractions: existing.distractions,
           deviceId: deviceId ?? existing.deviceId,
           deviceLabel: deviceLabel ?? existing.deviceLabel,
           lastHeartbeatAtMs: now,
@@ -2065,7 +3858,12 @@ class UserNotifier extends StateNotifier<UserStats> {
 
     // Resuming (or starting) should cancel any paused reminder for this session.
     unawaited(NotificationService.instance.cancelPausedMissionReminder(newActiveId));
-    _saveUserStats();
+    // Live-session updates sync via active_session.json; avoid bulk Drive rewrites.
+    _saveUserStats(markDirtyForSync: false);
+    _scheduleActiveSessionSyncUpdate();
+
+    unawaited(FocusShieldService.instance.applyConfig(state.distractionControls));
+    unawaited(FocusShieldService.instance.setFocusActive(true));
     return true;
   }
 
@@ -2111,6 +3909,7 @@ class UserNotifier extends StateNotifier<UserStats> {
       createdAt: session.createdAt,
       status: 'running',
       segments: segments,
+      distractions: session.distractions,
       deviceId: deviceId ?? session.deviceId,
       deviceLabel: deviceLabel ?? session.deviceLabel,
       lastHeartbeatAtMs: now,
@@ -2130,7 +3929,12 @@ class UserNotifier extends StateNotifier<UserStats> {
     );
 
     _logFocusEvent(type: 'focus_takeover', questId: session.questId, sessionId: session.id, atMs: now);
-    _saveUserStats();
+    // Live-session updates sync via active_session.json; avoid bulk Drive rewrites.
+    _saveUserStats(markDirtyForSync: false);
+    _scheduleActiveSessionSyncUpdate();
+
+    unawaited(FocusShieldService.instance.applyConfig(state.distractionControls));
+    unawaited(FocusShieldService.instance.setFocusActive(true));
     return true;
   }
 
@@ -2177,6 +3981,7 @@ class UserNotifier extends StateNotifier<UserStats> {
       createdAt: session.createdAt,
       status: 'paused',
       segments: segments,
+      distractions: session.distractions,
       deviceId: session.deviceId,
       deviceLabel: session.deviceLabel,
       lastHeartbeatAtMs: session.lastHeartbeatAtMs,
@@ -2197,10 +4002,22 @@ class UserNotifier extends StateNotifier<UserStats> {
       ),
     );
 
+    // Pausing is a recovery signal.
+    final recovered = FatigueService.fatigueRecoveryForPause();
+    if (recovered > 0 && state.fatigue > 0) {
+      state = state.copyWith(
+        fatigue: FatigueService.clamp(state.fatigue - recovered, maxFatigue: state.maxFatigue),
+      );
+    }
+
     _logFocusEvent(type: 'focus_pause', questId: pausedSession.questId, sessionId: pausedSession.id, atMs: now);
 
     _syncPausedReminderForSession(pausedSession);
-    _saveUserStats();
+    // Live-session updates sync via active_session.json; avoid bulk Drive rewrites.
+    _saveUserStats(markDirtyForSync: false);
+    _scheduleActiveSessionSyncUpdate();
+
+    unawaited(FocusShieldService.instance.setFocusActive(false));
   }
 
   void abandonMission(String sessionId) {
@@ -2232,6 +4049,7 @@ class UserNotifier extends StateNotifier<UserStats> {
       createdAt: session.createdAt,
       status: 'abandoned',
       segments: segments,
+      distractions: session.distractions,
       deviceId: session.deviceId,
       deviceLabel: session.deviceLabel,
       lastHeartbeatAtMs: session.lastHeartbeatAtMs,
@@ -2254,7 +4072,13 @@ class UserNotifier extends StateNotifier<UserStats> {
     unawaited(NotificationService.instance.cancelPausedMissionReminder(sessionId));
 
     _logFocusEvent(type: 'mission_abandon', questId: session.questId, sessionId: session.id, atMs: now);
-    _saveUserStats();
+    // Live-session updates sync via active_session.json; avoid bulk Drive rewrites.
+    _saveUserStats(markDirtyForSync: false);
+    _scheduleActiveSessionSyncUpdate();
+
+    if (newActiveId == null) {
+      unawaited(FocusShieldService.instance.setFocusActive(false));
+    }
   }
 
   /// Restores an existing open focus session (Undo helper).
@@ -2296,7 +4120,7 @@ class UserNotifier extends StateNotifier<UserStats> {
     startFocus(missionId);
   }
 
-  void completeMission(String questId, int elapsedMs) {
+  FocusSessionLogEntry? completeMission(String questId, int elapsedMs) {
     // 1. Find session and close it
     final focus = state.focus;
     // Note: questId passed here might be the session ID for custom sessions, or quest ID for quests.
@@ -2307,6 +4131,8 @@ class UserNotifier extends StateNotifier<UserStats> {
       quest = state.quests.firstWhere((q) => q.id == questId);
     } catch (_) {}
     
+    FocusSessionLogEntry? completedLog;
+
     if (sessionIdx != -1) {
        final session = focus.openSessions[sessionIdx];
        final now = DateTime.now().millisecondsSinceEpoch;
@@ -2324,9 +4150,54 @@ class UserNotifier extends StateNotifier<UserStats> {
        }
        
       // Create log
-       final minutes = (elapsedMs / 60000).ceil();
+      final minutes = (elapsedMs / 60000).ceil();
        final isCustomSession = session.questId.startsWith('custom-') || questId.startsWith('custom-');
        const customBaseXpPerMinute = 1;
+
+      // Fatigue gain from focus time (applied once, on completion).
+      final focusFatigueGain = FatigueService.fatigueGainForFocusMinutes(
+        minutes,
+        maxFatigue: state.maxFatigue,
+      );
+
+      // "AI director" fatigue adjustment based on the mission type.
+      // - Hard missions push fatigue up slightly.
+      // - Rest/recovery missions can reduce fatigue a bit.
+      // Kept conservative + deterministic.
+      int directorDelta = 0;
+      if (quest != null) {
+        final textScore = _scoreFromText('${quest.title} ${quest.description}');
+
+        // Recovery-leaning missions (sleep/rest/health) reduce fatigue a bit.
+        final vitDominant = textScore.vit >= textScore.str &&
+            textScore.vit >= textScore.agi &&
+            textScore.vit >= textScore.per &&
+            textScore.vit >= textScore.intStat;
+        if (vitDominant && minutes <= 45) {
+          directorDelta -= min(4, 1 + (textScore.vit / 6).floor());
+        }
+
+        // Intense missions add a small bump.
+        switch (quest.difficulty.toUpperCase()) {
+          case 'S':
+            directorDelta += 2;
+            break;
+          case 'A':
+            directorDelta += 1;
+            break;
+        }
+
+        // Long sessions: small extra if already fatigued.
+        final fatiguePct = state.maxFatigue <= 0 ? 0.0 : (state.fatigue / state.maxFatigue);
+        if (minutes >= 75 && fatiguePct >= 0.65) {
+          directorDelta += 1;
+        }
+      }
+
+      final fatigueAfterGain = FatigueService.clamp(
+        state.fatigue + focusFatigueGain + directorDelta,
+        maxFatigue: state.maxFatigue,
+      );
 
        final Map<String, int?> breakdown = quest != null
            ? _calculateMissionXpBreakdown(actualMinutes: minutes, quest: quest)
@@ -2339,6 +4210,9 @@ class UserNotifier extends StateNotifier<UserStats> {
                'delta': null,
              };
 
+       final rawTotalXp = (breakdown['total'] ?? 0);
+       final adjustedTotalXp = _applyFocusXpFatigue(rawTotalXp, fatigueOverride: fatigueAfterGain);
+
        final log = FocusSessionLogEntry(
          id: session.id,
          questId: session.questId,
@@ -2346,7 +4220,7 @@ class UserNotifier extends StateNotifier<UserStats> {
          endedAt: now,
          segments: segments,
          totalMs: elapsedMs,
-         earnedExp: breakdown['total'] ?? 0,
+         earnedExp: adjustedTotalXp,
          expectedMinutes: quest != null ? breakdown['expected'] : null,
          deltaMinutes: quest != null ? breakdown['delta'] : null,
          baseXp: breakdown['base'],
@@ -2355,6 +4229,8 @@ class UserNotifier extends StateNotifier<UserStats> {
          difficulty: quest?.difficulty ?? (isCustomSession ? 'CUSTOM' : null),
          questTitle: quest?.title ?? (isCustomSession ? (session.heading?.trim().isNotEmpty == true ? session.heading!.trim() : 'Custom Session') : null),
        );
+
+       completedLog = log;
 
        _logFocusEvent(
          type: 'focus_complete',
@@ -2368,15 +4244,25 @@ class UserNotifier extends StateNotifier<UserStats> {
        final newOpen = List<FocusOpenSession>.from(focus.openSessions)..removeAt(sessionIdx);
        final newHistory = List<FocusSessionLogEntry>.from(focus.history)..add(log);
        
+       // Apply focus state + fatigue gain + MP drain in one commit.
+       final mpDrain = FatigueService.mpDrainForFocusCompletion(
+         minutes: minutes,
+         fatigue: fatigueAfterGain,
+         maxFatigue: state.maxFatigue,
+       );
+       final nextMp = (mpDrain > 0) ? max(0, state.mp - mpDrain) : state.mp;
+
        state = state.copyWith(
          focus: FocusState(
            activeSessionId: null,
            openSessions: newOpen,
            history: newHistory,
            settings: focus.settings,
-         )
+         ),
+         fatigue: fatigueAfterGain,
+         mp: nextMp,
        );
-       
+
        if (quest == null || questId.startsWith('custom-')) {
          addExp(log.earnedExp);
        }
@@ -2395,53 +4281,10 @@ class UserNotifier extends StateNotifier<UserStats> {
        );
     }
     _saveUserStats();
-  }
+    _scheduleActiveSessionSyncUpdate();
 
-  void useItem(String itemId) {
-    final idx = state.inventory.indexWhere((i) => i.id == itemId);
-    if (idx == -1) return;
-    
-    final item = state.inventory[idx];
-    
-    // Apply effects (simplified for now)
-    // In real app, item.stats would define what it does (Hp restore etc)
-    // Assuming simple restore for now
-    if (item.type == 'Consumable') {
-        // Remove 1 quantity
-        List<InventoryItem> newInventory = List.from(state.inventory);
-        if (item.quantity > 1) {
-           newInventory[idx] = InventoryItem(
-             id: item.id,
-             name: item.name,
-             type: item.type,
-             rarity: item.rarity,
-             description: item.description,
-             quantity: item.quantity - 1,
-             stats: item.stats, // e.g. {"hp": 50}
-             value: item.value,
-             imageUrl: item.imageUrl
-           );
-        } else {
-           newInventory.removeAt(idx);
-        }
-        
-        // Apply stats
-        int newHp = state.hp;
-        int newMp = state.mp;
-        
-        if (item.stats?.hp != null) {
-           newHp = min(state.maxHp, newHp + item.stats!.hp!);
-        }
-        if (item.stats?.mp != null) {
-           newMp = min(state.maxMp, newMp + item.stats!.mp!);
-        }
-        
-        state = state.copyWith(
-           inventory: newInventory,
-           hp: newHp,
-           mp: newMp
-        );
-        _saveUserStats();
-    }
+    unawaited(FocusShieldService.instance.setFocusActive(false));
+
+    return completedLog;
   }
 }

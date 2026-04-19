@@ -225,23 +225,49 @@ List<Quest> filterAndSortQuests({
   required bool isCompleted,
   required List<FocusOpenSession> openSessions,
   required List<QuestSortRule> sortRules,
+  int? nowMs,
+  String domainFilter = 'all',
   String? skillFilterId,
   String statusFilter = 'all',
   String difficultyFilter = 'all',
   String priorityFilter = 'all',
   String typeFilter = 'all',
+  bool dueOnly = false,
+  bool highPriorityOnly = false,
   String searchTerm = '',
 }) {
   final term = searchTerm.trim().toLowerCase();
+  final domain = domainFilter.trim().toLowerCase();
+
+  final now = DateTime.fromMillisecondsSinceEpoch(nowMs ?? DateTime.now().millisecondsSinceEpoch);
+  final endOfTodayMs = DateTime(now.year, now.month, now.day, 23, 59, 59, 999).millisecondsSinceEpoch;
 
   final filtered = quests.where((q) {
     if (q.completed != isCompleted) return false;
+
+    // Archived missions should not appear in the Active list.
+    if (!isCompleted && !q.active) return false;
+
+    // Domain/category filtering (Body/Mind/All).
+    // Unknown/null domains are only included in 'all'.
+    if (domain != 'all') {
+      final qDomain = (q.domain ?? '').trim().toLowerCase();
+      if (qDomain != domain) return false;
+    }
 
     if (skillFilterId != null && q.skillId != skillFilterId) return false;
 
     if (difficultyFilter != 'all' && _normalizeDifficultyForFilter(q.difficulty) != difficultyFilter) return false;
 
     if (priorityFilter != 'all' && _normalizePriorityForFilter(q.priority) != priorityFilter) return false;
+
+    if (highPriorityOnly && questPriorityRank(q.priority) < 4) return false;
+
+    if (dueOnly) {
+      final due = q.dueDateMs;
+      if (due == null) return false;
+      if (due > endOfTodayMs) return false;
+    }
 
     if (!questMatchesTypeFilter(q, typeFilter)) return false;
 

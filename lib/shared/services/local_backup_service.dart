@@ -3,22 +3,48 @@ import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
+import 'backup_crypto_service.dart';
+import 'backup_metadata_service.dart';
+
 class LocalBackupSnapshot {
   final String id;
   final int createdAtMs;
   final String reason;
+  final int schemaVersion;
+  final String? appVersion;
+  final String? appBuildNumber;
+  final String? deviceId;
+  final String? deviceLabel;
 
   const LocalBackupSnapshot({
     required this.id,
     required this.createdAtMs,
     required this.reason,
+    required this.schemaVersion,
+    this.appVersion,
+    this.appBuildNumber,
+    this.deviceId,
+    this.deviceLabel,
   });
+
+  String? get appVersionFull {
+    final v = (appVersion ?? '').trim();
+    if (v.isEmpty) return null;
+    final b = (appBuildNumber ?? '').trim();
+    if (b.isEmpty) return v;
+    return '$v+$b';
+  }
 
   factory LocalBackupSnapshot.fromJson(Map<String, dynamic> json) {
     return LocalBackupSnapshot(
       id: json['id'] as String,
       createdAtMs: (json['createdAtMs'] as num).toInt(),
       reason: (json['reason'] as String?) ?? 'restore_point',
+      schemaVersion: (json['schemaVersion'] as num?)?.toInt() ?? BackupMetadata.currentSchemaVersion,
+      appVersion: json['appVersion'] as String?,
+      appBuildNumber: json['appBuildNumber'] as String?,
+      deviceId: json['deviceId'] as String?,
+      deviceLabel: json['deviceLabel'] as String?,
     );
   }
 
@@ -27,6 +53,11 @@ class LocalBackupSnapshot {
       'id': id,
       'createdAtMs': createdAtMs,
       'reason': reason,
+      'schemaVersion': schemaVersion,
+      if (appVersion != null) 'appVersion': appVersion,
+      if (appBuildNumber != null) 'appBuildNumber': appBuildNumber,
+      if (deviceId != null) 'deviceId': deviceId,
+      if (deviceLabel != null) 'deviceLabel': deviceLabel,
     };
   }
 }
@@ -56,10 +87,28 @@ class LocalBackupService {
     final id = _uuid.v4();
     final createdAtMs = DateTime.now().millisecondsSinceEpoch;
 
-    final snap = LocalBackupSnapshot(id: id, createdAtMs: createdAtMs, reason: reason);
+    // Best-effort metadata. If anything fails, fall back to schema+timestamp only.
+    BackupMetadata? meta;
+    try {
+      meta = await BackupMetadataService.instance.build(exportedAtMs: createdAtMs);
+    } catch (_) {
+      meta = null;
+    }
+
+    final snap = LocalBackupSnapshot(
+      id: id,
+      createdAtMs: createdAtMs,
+      reason: reason,
+      schemaVersion: meta?.schemaVersion ?? BackupMetadata.currentSchemaVersion,
+      appVersion: meta?.appVersion,
+      appBuildNumber: meta?.appBuildNumber,
+      deviceId: meta?.deviceId,
+      deviceLabel: meta?.deviceLabel,
+    );
 
     // Persist payload.
-    await prefs.setString('$_payloadPrefix$id', json);
+    final stored = await BackupCryptoService.instance.maybeEncryptForStorage(json);
+    await prefs.setString('$_payloadPrefix$id', stored);
 
     // Update index.
     final existing = await listRestorePoints();
@@ -98,7 +147,10 @@ class LocalBackupService {
 
   Future<String?> getSnapshotJson(String id) async {
     final prefs = await SharedPreferences.getInstance();
-    return prefs.getString('$_payloadPrefix$id');
+    final raw = prefs.getString('$_payloadPrefix$id');
+    if (raw == null) return null;
+    final dec = await BackupCryptoService.instance.maybeDecryptFromStorage(raw);
+    return dec;
   }
 
   Future<void> deleteSnapshot(String id) async {

@@ -134,6 +134,24 @@ class JobTitleUnlockService {
       reason: 'Accumulate 83 hours of focus time, take 30 breaks, and complete 100 missions.',
       isMet: (p) => p.totalFocusMinutes >= 5000 && p.breaksTaken >= 30 && p.completedQuests >= 100,
     ),
+
+    // Workout consistency (scheduled-day streaks).
+    'Streak Starter': _Rule.custom(
+      reason: 'Build a workout streak of 3 scheduled workout days.',
+      isMet: (p) => p.workoutStreak >= 3,
+    ),
+    'Streak Keeper': _Rule.custom(
+      reason: 'Maintain a workout streak of 5 scheduled workout days.',
+      isMet: (p) => p.workoutStreak >= 5,
+    ),
+    'Streak Guardian': _Rule.custom(
+      reason: 'Maintain a workout streak of 10 scheduled workout days.',
+      isMet: (p) => p.workoutStreak >= 10,
+    ),
+    'Streak Titan': _Rule.custom(
+      reason: 'Maintain a workout streak of 20 scheduled workout days.',
+      isMet: (p) => p.workoutStreak >= 20,
+    ),
   };
 }
 
@@ -173,6 +191,14 @@ class ProgressSnapshot {
   final int breaksSkipped;
   final int missionsAbandoned;
 
+  // --- Workout ---
+  /// Total recorded workout completions.
+  final int workoutSessions;
+
+  /// Current workout streak in terms of consecutive *scheduled workout days*
+  /// completed, skipping rest days.
+  final int workoutStreak;
+
   const ProgressSnapshot({
     required this.level,
     required this.totalFocusMinutes,
@@ -192,6 +218,8 @@ class ProgressSnapshot {
     required this.breaksTaken,
     required this.breaksSkipped,
     required this.missionsAbandoned,
+    required this.workoutSessions,
+    required this.workoutStreak,
   });
 
   factory ProgressSnapshot.from(UserStats stats, {required int nowMs}) {
@@ -218,6 +246,55 @@ class ProgressSnapshot {
 
     int countEvents(String type) => stats.focusEvents.where((e) => e.type == type).length;
 
+    DateTime? dayKeyToDate(int dayKey) {
+      if (dayKey <= 0) return null;
+      final y = dayKey ~/ 10000;
+      final m = (dayKey % 10000) ~/ 100;
+      final d = dayKey % 100;
+      if (y < 1970 || m < 1 || m > 12 || d < 1 || d > 31) return null;
+      return DateTime(y, m, d);
+    }
+
+    int computeWorkoutStreak() {
+      final history = stats.workout.history;
+      if (history.isEmpty) return 0;
+
+      final dayKeys = history.map((h) => h.dayKey).where((k) => k > 0).toSet();
+      if (dayKeys.isEmpty) return 0;
+
+      final latestKey = dayKeys.reduce((a, b) => a > b ? a : b);
+      final start = dayKeyToDate(latestKey);
+      if (start == null) return 0;
+      var cursor = start;
+
+      final profile = stats.workout.profile;
+      bool isRestDay(int weekday) {
+        if (profile.restDays.isNotEmpty) return profile.restDays.contains(weekday);
+        if (profile.workoutDays.isNotEmpty) return !profile.workoutDays.contains(weekday);
+        return weekday == 7;
+      }
+
+      int toDayKey(DateTime d) => d.year * 10000 + d.month * 100 + d.day;
+
+      var streak = 0;
+      // Bound the scan so we never loop too long.
+      for (var i = 0; i < 370; i++) {
+        if (isRestDay(cursor.weekday)) {
+          cursor = cursor.subtract(const Duration(days: 1));
+          continue;
+        }
+
+        final k = toDayKey(cursor);
+        if (!dayKeys.contains(k)) break;
+        streak++;
+        cursor = cursor.subtract(const Duration(days: 1));
+      }
+      return streak;
+    }
+
+    final workoutSessions = stats.workout.history.length;
+    final workoutStreak = computeWorkoutStreak();
+
     return ProgressSnapshot(
       level: stats.level,
       totalFocusMinutes: totalFocusMinutes,
@@ -237,6 +314,8 @@ class ProgressSnapshot {
       breaksTaken: countEvents('break_taken'),
       breaksSkipped: countEvents('break_skipped'),
       missionsAbandoned: countEvents('mission_abandon'),
+      workoutSessions: workoutSessions,
+      workoutStreak: workoutStreak,
     );
   }
 }

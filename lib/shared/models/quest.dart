@@ -1,6 +1,4 @@
 
-import 'inventory_item.dart';
-
 class Quest {
   final String id;
   final String title;
@@ -14,6 +12,13 @@ class Quest {
   final int statPointsReward;
   final bool active;
   final bool completed;
+  /// Optional mission domain for UI grouping.
+  ///
+  /// Supported values: 'body', 'mind'.
+  ///
+  /// If null/unknown, the mission is considered "uncategorized" and will
+  /// still appear in the "All" view.
+  final String? domain;
   /// Optional SkillGoal id this mission belongs to.
   final String? skillId;
   final int? startDateMs;
@@ -23,7 +28,6 @@ class Quest {
   final int? lastPenaltyDate;
   final bool isCustom;
   final QuestStatRewards? statRewards;
-  final List<InventoryItem>? itemRewards;
   final int? goldReward;
   final int? createdAt;
   final int? completedAt;
@@ -45,6 +49,7 @@ class Quest {
     required this.statPointsReward,
     required this.active,
     required this.completed,
+    this.domain,
     this.skillId,
     this.startDateMs,
     this.dueDateMs,
@@ -53,7 +58,6 @@ class Quest {
     this.lastPenaltyDate,
     this.isCustom = false,
     this.statRewards,
-    this.itemRewards,
     this.goldReward,
     this.createdAt,
     this.completedAt,
@@ -74,6 +78,7 @@ class Quest {
       statPointsReward: json['statPointsReward'],
       active: json['active'],
       completed: json['completed'],
+      domain: json['domain'],
       skillId: json['skillId'],
         startDateMs: json['startDateMs'],
         dueDateMs: json['dueDateMs'],
@@ -82,9 +87,6 @@ class Quest {
         lastPenaltyDate: json['lastPenaltyDate'],
       isCustom: json['isCustom'] ?? false,
       statRewards: json['statRewards'] != null ? QuestStatRewards.fromJson(json['statRewards']) : null,
-      itemRewards: json['itemRewards'] != null
-          ? (json['itemRewards'] as List).map((i) => InventoryItem.fromJson(i)).toList()
-          : null,
       goldReward: json['goldReward'],
       createdAt: json['createdAt'],
       completedAt: json['completedAt'],
@@ -106,6 +108,7 @@ class Quest {
       'statPointsReward': statPointsReward,
       'active': active,
       'completed': completed,
+      'domain': domain,
       'skillId': skillId,
       'startDateMs': startDateMs,
       'dueDateMs': dueDateMs,
@@ -114,7 +117,6 @@ class Quest {
       'lastPenaltyDate': lastPenaltyDate,
       'isCustom': isCustom,
       'statRewards': statRewards?.toJson(),
-      'itemRewards': itemRewards?.map((i) => i.toJson()).toList(),
       'goldReward': goldReward,
       'createdAt': createdAt,
       'completedAt': completedAt,
@@ -135,6 +137,7 @@ class Quest {
     int? statPointsReward,
     bool? active,
     bool? completed,
+    String? domain,
     String? skillId,
     int? startDateMs,
     int? dueDateMs,
@@ -143,7 +146,6 @@ class Quest {
     int? lastPenaltyDate,
     bool? isCustom,
     QuestStatRewards? statRewards,
-    List<InventoryItem>? itemRewards,
     int? goldReward,
     int? createdAt,
     int? completedAt,
@@ -162,6 +164,7 @@ class Quest {
       statPointsReward: statPointsReward ?? this.statPointsReward,
       active: active ?? this.active,
       completed: completed ?? this.completed,
+      domain: domain ?? this.domain,
       skillId: skillId ?? this.skillId,
       startDateMs: startDateMs ?? this.startDateMs,
       dueDateMs: dueDateMs ?? this.dueDateMs,
@@ -170,7 +173,6 @@ class Quest {
       lastPenaltyDate: lastPenaltyDate ?? this.lastPenaltyDate,
       isCustom: isCustom ?? this.isCustom,
       statRewards: statRewards ?? this.statRewards,
-      itemRewards: itemRewards ?? this.itemRewards,
       goldReward: goldReward ?? this.goldReward,
       createdAt: createdAt ?? this.createdAt,
       completedAt: completedAt ?? this.completedAt,

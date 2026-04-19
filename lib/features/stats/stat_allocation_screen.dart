@@ -76,10 +76,10 @@ class StatAllocationScreen extends ConsumerWidget {
         ),
       ),
       body: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: AppTheme.cardPaddingStandard,
         children: [
           CyberCard(
-            padding: const EdgeInsets.all(16),
+            padding: AppTheme.cardPaddingStandard,
             child: Row(
               children: [
                 const Expanded(
@@ -102,7 +102,7 @@ class StatAllocationScreen extends ConsumerWidget {
           ),
           const SizedBox(height: 14),
           CyberCard(
-            padding: const EdgeInsets.all(16),
+            padding: AppTheme.cardPaddingStandard,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [

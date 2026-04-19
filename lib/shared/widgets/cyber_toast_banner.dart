@@ -40,16 +40,16 @@ class CyberToastBanner extends StatelessWidget {
         borderRadius: BorderRadius.circular(12),
         gradient: LinearGradient(
           colors: [
-            AppTheme.cardBg.withOpacity(0.98),
-            AppTheme.cardBg.withOpacity(0.90),
+            AppTheme.cardBg.withValues(alpha: 0.98),
+            AppTheme.cardBg.withValues(alpha: 0.90),
           ],
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
         ),
-        border: Border.all(color: AppTheme.primary.withOpacity(0.35)),
+        border: Border.all(color: AppTheme.primary.withValues(alpha: 0.35)),
         boxShadow: [
           BoxShadow(
-            color: AppTheme.primary.withOpacity(0.18),
+            color: AppTheme.primary.withValues(alpha: 0.18),
             blurRadius: 22,
             spreadRadius: 0,
             offset: const Offset(0, 10),
@@ -146,11 +146,11 @@ class _IconGlow extends StatelessWidget {
       height: 34,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        color: AppTheme.primary.withOpacity(0.12),
-        border: Border.all(color: AppTheme.primary.withOpacity(0.45)),
+        color: AppTheme.primary.withValues(alpha: 0.12),
+        border: Border.all(color: AppTheme.primary.withValues(alpha: 0.45)),
         boxShadow: [
           BoxShadow(
-            color: AppTheme.primary.withOpacity(0.25),
+            color: AppTheme.primary.withValues(alpha: 0.25),
             blurRadius: 14,
             offset: const Offset(0, 6),
           ),
@@ -185,7 +185,7 @@ class _ActionChip extends StatelessWidget {
         decoration: BoxDecoration(
           color: bg,
           borderRadius: BorderRadius.circular(999),
-          border: filled ? null : Border.all(color: AppTheme.primary.withOpacity(0.55)),
+          border: filled ? null : Border.all(color: AppTheme.primary.withValues(alpha: 0.55)),
         ),
         child: Text(
           label,

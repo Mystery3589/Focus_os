@@ -33,25 +33,37 @@ class InstructionsScreen extends StatelessWidget {
       ),
       body: PageEntrance(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.all(16),
+          padding: AppTheme.cardPaddingStandard,
           child: CyberCard(
-            padding: const EdgeInsets.all(16),
+            padding: AppTheme.cardPaddingStandard,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: const [
                 Text('How to use Disciplo', style: TextStyle(color: AppTheme.primary, fontWeight: FontWeight.bold)),
                 SizedBox(height: 12),
                 Text(
+                  'Core loop:\n'
                   '• Missions (Quests): Create missions and track progress.\n'
                   '• Focus: Start a mission focus session. Only one mission can be active at a time.\n'
                   '• Pause/Resume: You can pause a mission and continue later.\n'
                   '• Abandon/Rejoin: Abandoned missions can be rejoined (when no other mission is open).\n'
-                  '• Custom sessions: Use Custom Session when you want to focus without a mission. XP is earned at 1 XP/min.\n'
-                  '• Analytics: Review your recent focus sessions and XP trends.\n\n'
-                  'Progression:\n'
-                  '• XP needed to level up increases after every level.\n'
-                  '• On each level up, the AI allocates 2–3 stat points automatically based on what you did that level.\n'
-                  '• Every 5 levels, you earn +1 stat point you can allocate manually.\n',
+                  '• Custom sessions: Focus without a mission.\n'
+                  '• Analytics: Review recent focus sessions and trends.\n\n'
+                  'Habits (writing-first):\n'
+                  '• Habits → Build tab: write what you want to convert into a habit, then convert it into a tracked Habit.\n'
+                  '• Habits → Break tab: write what you want to remove from your life, then convert it into Doctrine.\n'
+                  '• Habits → Tracker tab: mark daily completions (once done for a day, it can’t be undone).\n\n'
+                  'Doctrine (Principles):\n'
+                  '• Settings → Doctrine: add principles (rules) you want to live by.\n'
+                  '• The app interprets some rules automatically (offline MVP) and logs adherence/violations.\n'
+                  '• Current MVP detections include: “no breaks during focus” and “don\'t abandon missions”.\n\n'
+                  'Cloud + multi-device notes:\n'
+                  '• If you use Google Drive sync, the app may show a focus session as running on another device and allow takeover.\n'
+                  '• Settings → Cloud storage includes a destructive “Reset cloud data” action (use with care).\n\n'
+                  'Wellbeing (Body / Mind):\n'
+                  '• Your headline scores are Body% and Mind% (0–100).\n'
+                  '• These scores reflect your consistency across missions and habits over time.\n'
+                  '• If AI scoring isn’t configured, your scores won’t update (you can configure it in Settings → Runtime env).\n',
                   style: TextStyle(color: AppTheme.textPrimary, height: 1.5),
                 ),
                 SizedBox(height: 8),

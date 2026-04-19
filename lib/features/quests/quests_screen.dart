@@ -8,7 +8,6 @@ import 'package:go_router/go_router.dart';
 
 import '../../config/theme.dart';
 import '../../shared/providers/user_provider.dart';
-import '../../shared/models/user_stats.dart';
 import '../../shared/widgets/cyber_card.dart';
 import '../../shared/widgets/ai_inbox_bell_action.dart';
 import '../../shared/widgets/app_toast.dart';
@@ -16,13 +15,24 @@ import '../../shared/widgets/page_entrance.dart';
 import '../../shared/widgets/page_container.dart';
 import '../../shared/widgets/quest_card.dart';
 import '../../shared/widgets/mission_dialog.dart';
+import '../../shared/widgets/mission_details_panel.dart';
+import '../../shared/widgets/premium_chip.dart';
+import '../../shared/widgets/premium_empty_state.dart';
+import '../../shared/widgets/hairline_gradient_divider.dart';
 import '../../shared/models/quest.dart';
+import '../../shared/models/skill.dart';
 import '../../shared/models/focus_session.dart';
 import '../../shared/services/quest_sorting_service.dart';
+import '../../shared/services/haptics_service.dart';
 import '../../shared/providers/device_identity_provider.dart';
+import '../../shared/services/quests_view_prefs.dart';
 
 class QuestsScreen extends ConsumerStatefulWidget {
-  const QuestsScreen({super.key});
+  /// Optional initial domain view for deep-links.
+  /// Allowed: 'body' | 'mind' | 'all'.
+  final String? initialDomain;
+
+  const QuestsScreen({super.key, this.initialDomain});
 
   @override
   ConsumerState<QuestsScreen> createState() => _QuestsScreenState();
@@ -31,14 +41,233 @@ class QuestsScreen extends ConsumerStatefulWidget {
 class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerProviderStateMixin {
   late TabController _tabController;
   final TextEditingController _searchController = TextEditingController();
+
+  QuestsViewPrefs _viewPrefs = QuestsViewPrefs.defaults();
+
   List<QuestSortRule> _sortRules = const [
     QuestSortRule('latest', false),
   ];
+  // Mission domain view: body | mind | all
+  String _domainView = 'all';
+
   String? _skillFilterId; // null = all
   String _statusFilter = 'all'; // all | none | running | paused | abandoned
   String _difficultyFilter = 'all'; // all | S | A | B | C | D
   String _priorityFilter = 'all'; // all | S | A | B | C | D
   String _typeFilter = 'all'; // all | one-time | daily | weekly | monthly | yearly
+
+  bool _dueOnly = false;
+  bool _highPriorityOnly = false;
+
+  bool _selectionMode = false;
+  final Set<String> _selectedQuestIds = <String>{};
+
+  void _exitSelectionMode() {
+    if (!_selectionMode && _selectedQuestIds.isEmpty) return;
+    setState(() {
+      _selectionMode = false;
+      _selectedQuestIds.clear();
+    });
+  }
+
+  void _enterSelectionModeWith(String questId) {
+    setState(() {
+      _selectionMode = true;
+      _selectedQuestIds
+        ..clear()
+        ..add(questId);
+    });
+  }
+
+  void _toggleSelected(String questId) {
+    setState(() {
+      _selectionMode = true;
+      if (_selectedQuestIds.contains(questId)) {
+        _selectedQuestIds.remove(questId);
+      } else {
+        _selectedQuestIds.add(questId);
+      }
+      if (_selectedQuestIds.isEmpty) {
+        _selectionMode = false;
+      }
+    });
+  }
+
+  List<Quest> _visibleByDomain(List<Quest> quests) {
+    bool matchesDomain(Quest q, String domain) {
+      final d = (q.domain ?? '').trim().toLowerCase();
+      return d == domain;
+    }
+
+    switch (_domainView) {
+      case 'body':
+        return quests.where((q) => matchesDomain(q, 'body')).toList(growable: false);
+      case 'mind':
+        return quests.where((q) => matchesDomain(q, 'mind')).toList(growable: false);
+      case 'all':
+      default:
+        return quests;
+    }
+  }
+
+  Future<void> _bulkArchiveSelected(BuildContext context) async {
+    if (_selectedQuestIds.isEmpty) return;
+
+    final count = _selectedQuestIds.length;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: AppTheme.cardBg,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(8),
+          side: BorderSide(color: AppTheme.borderColor),
+        ),
+        title: const Text(
+          'Archive missions',
+          style: TextStyle(color: AppTheme.primary, fontWeight: FontWeight.bold),
+        ),
+        content: Text(
+          'Archive $count selected mission${count == 1 ? '' : 's'}?\n\n'
+          'Archived missions will be hidden from the Active list.',
+          style: const TextStyle(color: AppTheme.textPrimary, height: 1.35),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel', style: TextStyle(color: AppTheme.textSecondary)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Archive'),
+          ),
+        ],
+      ),
+    );
+
+    if (!(ok ?? false)) return;
+    if (!mounted) return;
+
+    final user = ref.read(userProvider);
+    final updated = user.quests
+        .where((q) => _selectedQuestIds.contains(q.id))
+        .map((q) => q.copyWith(active: false))
+        .toList(growable: false);
+
+    ref.read(userProvider.notifier).updateQuests(updated);
+    _exitSelectionMode();
+  }
+
+  Future<void> _bulkChangeSkill(BuildContext context) async {
+    if (_selectedQuestIds.isEmpty) return;
+
+    final skills = ref.read(userProvider).skills;
+    final selected = await showModalBottomSheet<String?>(
+      context: context,
+      backgroundColor: AppTheme.cardBg,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: AppTheme.borderColor.withValues(alpha: 0.8)),
+      ),
+      builder: (context) {
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const SizedBox(height: 12),
+              const Text(
+                'Assign skill',
+                style: TextStyle(color: AppTheme.primary, fontWeight: FontWeight.w900),
+              ),
+              const SizedBox(height: 8),
+              ListTile(
+                leading: const Icon(LucideIcons.x, color: AppTheme.textSecondary),
+                title: const Text('Unassigned', style: TextStyle(color: AppTheme.textPrimary)),
+                onTap: () => Navigator.pop(context, ''),
+              ),
+              for (final s in skills)
+                ListTile(
+                  leading: const Icon(LucideIcons.target, color: AppTheme.textSecondary),
+                  title: Text(s.title, style: const TextStyle(color: AppTheme.textPrimary)),
+                  onTap: () => Navigator.pop(context, s.id),
+                ),
+              const SizedBox(height: 8),
+            ],
+          ),
+        );
+      },
+    );
+
+    if (selected == null) return;
+    if (!mounted) return;
+
+    final skillId = selected.isEmpty ? null : selected;
+    final user = ref.read(userProvider);
+    final updated = user.quests
+        .where((q) => _selectedQuestIds.contains(q.id))
+        .map((q) => q.copyWith(skillId: skillId))
+        .toList(growable: false);
+
+    ref.read(userProvider.notifier).updateQuests(updated);
+    _exitSelectionMode();
+  }
+
+  Future<void> _bulkChangePriority(BuildContext context) async {
+    if (_selectedQuestIds.isEmpty) return;
+
+    final selected = await showModalBottomSheet<String?>(
+      context: context,
+      backgroundColor: AppTheme.cardBg,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: AppTheme.borderColor.withValues(alpha: 0.8)),
+      ),
+      builder: (context) {
+        Widget tile(String value, String label, {Color? color}) {
+          return ListTile(
+            leading: Icon(LucideIcons.flame, color: color ?? AppTheme.textSecondary),
+            title: Text(label, style: const TextStyle(color: AppTheme.textPrimary)),
+            onTap: () => Navigator.pop(context, value),
+          );
+        }
+
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const SizedBox(height: 12),
+              const Text(
+                'Set priority',
+                style: TextStyle(color: AppTheme.primary, fontWeight: FontWeight.w900),
+              ),
+              const SizedBox(height: 8),
+              tile('S', 'S — Critical', color: Colors.redAccent),
+              tile('A', 'A — High', color: Colors.orangeAccent),
+              tile('B', 'B — Medium', color: Colors.amberAccent),
+              tile('C', 'C — Low', color: Colors.greenAccent),
+              tile('D', 'D — Minimal', color: Colors.lightBlueAccent),
+              const SizedBox(height: 8),
+            ],
+          ),
+        );
+      },
+    );
+
+    if (selected == null) return;
+    if (!mounted) return;
+
+    final user = ref.read(userProvider);
+    final updated = user.quests
+        .where((q) => _selectedQuestIds.contains(q.id))
+        .map((q) => q.copyWith(priority: selected))
+        .toList(growable: false);
+
+    ref.read(userProvider.notifier).updateQuests(updated);
+    _exitSelectionMode();
+  }
 
   int get _activeFilterCount {
     int c = 0;
@@ -47,7 +276,50 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerPr
     if (_difficultyFilter != 'all') c++;
     if (_priorityFilter != 'all') c++;
     if (_typeFilter != 'all') c++;
+    if (_dueOnly) c++;
+    if (_highPriorityOnly) c++;
     return c;
+  }
+
+  Future<void> _loadViewPrefs() async {
+    final loaded = await QuestsViewPrefs.load();
+    if (!mounted) return;
+
+    // If the screen was deep-linked with an explicit domain, prefer it.
+    final initialDomain = (widget.initialDomain ?? '').trim().toLowerCase();
+    final hasInitialDomain = initialDomain == 'body' || initialDomain == 'mind' || initialDomain == 'all';
+
+    setState(() {
+      _viewPrefs = loaded;
+      _sortRules = loaded.sortRules;
+      if (!hasInitialDomain) {
+        _domainView = loaded.domainView;
+      }
+      _skillFilterId = loaded.skillFilterId;
+      _statusFilter = loaded.statusFilter;
+      _difficultyFilter = loaded.difficultyFilter;
+      _priorityFilter = loaded.priorityFilter;
+      _typeFilter = loaded.typeFilter;
+      _dueOnly = loaded.dueOnly;
+      _highPriorityOnly = loaded.highPriorityOnly;
+    });
+  }
+
+  Future<void> _persistViewPrefs() async {
+    final next = _viewPrefs.copyWith(
+      sortRules: List.unmodifiable(_sortRules.isNotEmpty ? _sortRules : const [QuestSortRule('latest', false)]),
+      domainView: _domainView,
+      skillFilterId: _skillFilterId,
+      skillFilterIdSet: true,
+      statusFilter: _statusFilter,
+      difficultyFilter: _difficultyFilter,
+      priorityFilter: _priorityFilter,
+      typeFilter: _typeFilter,
+      dueOnly: _dueOnly,
+      highPriorityOnly: _highPriorityOnly,
+    );
+    _viewPrefs = next;
+    await QuestsViewPrefs.save(next);
   }
 
   String get _sortByLabel {
@@ -85,10 +357,13 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerPr
       _difficultyFilter = 'all';
       _priorityFilter = 'all';
       _typeFilter = 'all';
+      _dueOnly = false;
+      _highPriorityOnly = false;
     });
+    unawaited(_persistViewPrefs());
   }
 
-  Future<void> _openSortAndFilterDialog(UserStats userStats) async {
+  Future<void> _openSortAndFilterDialog(List<SkillGoal> skills) async {
     // Multi-sort: up to 4 criteria.
     final currentRules = _sortRules.isNotEmpty ? _sortRules : const [QuestSortRule('latest', false)];
     final tmpSortFields = <String>['none', 'none', 'none', 'none'];
@@ -186,7 +461,7 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerPr
                         );
                       }),
                       const SizedBox(height: 12),
-                      const Divider(color: AppTheme.borderColor, height: 1),
+                      const HairlineGradientDivider(),
                       const SizedBox(height: 12),
                       const Text('Filters', style: TextStyle(color: AppTheme.textSecondary)),
                       const SizedBox(height: 10),
@@ -204,7 +479,7 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerPr
                         style: const TextStyle(color: AppTheme.textPrimary),
                         items: [
                           const DropdownMenuItem<String?>(value: null, child: Text('All skills')),
-                          ...userStats.skills.map(
+                          ...skills.map(
                             (s) => DropdownMenuItem<String?>(value: s.id, child: Text(s.title)),
                           )
                         ],
@@ -388,12 +663,28 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerPr
       _priorityFilter = tmpPriorityFilter;
       _typeFilter = tmpTypeFilter;
     });
+    unawaited(_persistViewPrefs());
   }
 
   @override
   void initState() {
     super.initState();
+    final initial = (widget.initialDomain ?? 'all').trim().toLowerCase();
+    if (initial == 'body' || initial == 'mind' || initial == 'all') {
+      _domainView = initial;
+    }
     _tabController = TabController(length: 2, vsync: this);
+
+    _tabController.addListener(() {
+      // Exiting Active should drop selection mode to avoid confusing actions
+      // on the Completed tab.
+      if (_tabController.index != 0 && (_selectionMode || _selectedQuestIds.isNotEmpty)) {
+        _exitSelectionMode();
+      }
+    });
+
+    // Load persisted view settings (per device).
+    unawaited(_loadViewPrefs());
   }
 
   @override
@@ -456,8 +747,10 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerPr
     }
 
     final ok = await _confirmCompleteWithoutStarting(context, quest);
+    if (!context.mounted) return;
     if (!ok) return;
 
+    unawaited(HapticsService.playComplete(enabled: ref.read(userProvider).ui.hapticsEnabled));
     final success = ref.read(userProvider.notifier).completeQuestWithoutStarting(quest.id);
     if (!success) {
       AppToast.show(
@@ -474,18 +767,150 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerPr
     );
   }
 
+  Future<bool> _confirmAbandonMission(
+    BuildContext context, {
+    required String missionTitle,
+    String? ownedByDeviceLabel,
+  }) async {
+    final who = (ownedByDeviceLabel ?? '').trim();
+    final hasWho = who.isNotEmpty;
+
+    final res = await showDialog<bool>(
+      context: context,
+      barrierDismissible: true,
+      builder: (context) => AlertDialog(
+        backgroundColor: AppTheme.cardBg,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(8),
+          side: BorderSide(color: AppTheme.borderColor),
+        ),
+        title: const Text(
+          'Abandon mission?',
+          style: TextStyle(color: AppTheme.primary, fontWeight: FontWeight.bold),
+        ),
+        content: Text(
+          'End the current focus session for “$missionTitle”.\n\n'
+          'You can undo this for a short time.'
+          '${hasWho ? "\n\nNote: this session is running on $who." : ""}',
+          style: const TextStyle(color: AppTheme.textPrimary, height: 1.35),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel', style: TextStyle(color: AppTheme.textSecondary)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Abandon'),
+          ),
+        ],
+      ),
+    );
+
+    return res ?? false;
+  }
+
+  Future<void> _handleAbandonMission({
+    required BuildContext context,
+    required FocusOpenSession session,
+    required String missionTitle,
+    required String? beforeActiveSessionId,
+    String? ownedByDeviceLabel,
+    String toastMessage = 'Mission abandoned.',
+  }) async {
+    final ok = await _confirmAbandonMission(
+      context,
+      missionTitle: missionTitle,
+      ownedByDeviceLabel: ownedByDeviceLabel,
+    );
+    if (!context.mounted) return;
+    if (!ok) return;
+
+    final before = session;
+    ref.read(userProvider.notifier).abandonMission(before.id);
+
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    AppToast.show(
+      context,
+      message: toastMessage,
+      actionLabel: 'Undo',
+      onAction: () {
+        ref.read(userProvider.notifier).restoreOpenSession(
+              before,
+              activeSessionId: beforeActiveSessionId,
+            );
+      },
+      duration: const Duration(seconds: 8),
+    );
+  }
+
   List<Quest> _filterAndSortQuests(List<Quest> quests, bool isCompleted, List<FocusOpenSession> openSessions) {
     return filterAndSortQuests(
       quests: quests,
       isCompleted: isCompleted,
       openSessions: openSessions,
       sortRules: _sortRules,
+      nowMs: DateTime.now().millisecondsSinceEpoch,
       skillFilterId: _skillFilterId,
       statusFilter: _statusFilter,
       difficultyFilter: _difficultyFilter,
       priorityFilter: _priorityFilter,
       typeFilter: _typeFilter,
+      dueOnly: _dueOnly,
+      highPriorityOnly: _highPriorityOnly,
       searchTerm: _searchController.text,
+    );
+  }
+
+  Widget _buildDomainSelector({required bool isWide}) {
+    const options = [
+      {'value': 'body', 'label': 'Body missions'},
+      {'value': 'mind', 'label': 'Mind missions'},
+      {'value': 'all', 'label': 'All'},
+    ];
+
+    Widget chip(String value, String label) {
+      final selected = _domainView == value;
+      return PremiumChoiceChip(
+        selected: selected,
+        label: label,
+        onSelected: (v) {
+          if (!v) return;
+          setState(() => _domainView = value);
+          unawaited(_persistViewPrefs());
+        },
+      );
+    }
+
+    return CyberCard(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      child: Row(
+        children: [
+          const Icon(LucideIcons.layers, size: 16, color: AppTheme.textSecondary),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final o in options) chip(o['value']!, o['label']!),
+              ],
+            ),
+          ),
+          if (isWide && _domainView == 'all') ...[
+            const SizedBox(width: 10),
+            const Tooltip(
+              message: 'On wide screens, “All” shows Body and Mind side-by-side for faster logging.',
+              child: Icon(LucideIcons.columns, size: 16, color: AppTheme.textSecondary),
+            ),
+          ],
+        ],
+      ),
     );
   }
 
@@ -495,10 +920,15 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerPr
 
   @override
   Widget build(BuildContext context) {
-    final userStats = ref.watch(userProvider);
-    final openSessions = userStats.focus.openSessions;
-    final activeQuests = _filterAndSortQuests(userStats.quests, false, openSessions);
-    final completedQuests = _filterAndSortQuests(userStats.quests, true, openSessions);
+    final focus = ref.watch(userProvider.select((s) => s.focus));
+    final quests = ref.watch(userProvider.select((s) => s.quests));
+    final skills = ref.watch(userProvider.select((s) => s.skills));
+    final openSessions = focus.openSessions;
+    final activeQuests = _filterAndSortQuests(quests, false, openSessions);
+    final completedQuests = _filterAndSortQuests(quests, true, openSessions);
+
+    final inSelection = _selectionMode && _tabController.index == 0;
+    final visibleActive = _visibleByDomain(activeQuests);
 
     // Keep the header compact and bounded so it doesn't steal space from the
     // missions list or leave large unused space at the bottom on desktop.
@@ -513,13 +943,51 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerPr
         backgroundColor: Colors.transparent,
         elevation: 0,
         leading: IconButton(
-          icon: const Icon(LucideIcons.chevronLeft),
-          onPressed: () => context.go('/'),
+          icon: Icon(inSelection ? LucideIcons.x : LucideIcons.chevronLeft),
+          onPressed: () {
+            if (inSelection) {
+              _exitSelectionMode();
+            } else {
+              context.go('/');
+            }
+          },
         ),
-        title: const Text("Missions", style: TextStyle(color: AppTheme.primary, fontWeight: FontWeight.bold)),
+        title: Text(
+          inSelection ? '${_selectedQuestIds.length} selected' : 'Missions',
+          style: const TextStyle(color: AppTheme.primary, fontWeight: FontWeight.bold),
+        ),
         centerTitle: false,
-        actions: const [
-          AiInboxBellAction(),
+        actions: [
+          if (!inSelection) ...[
+            const AiInboxBellAction(),
+            IconButton(
+              tooltip: 'Analytics',
+              onPressed: () => context.go('/quests/analytics'),
+              icon: const Icon(LucideIcons.lineChart),
+            ),
+          ] else ...[
+            IconButton(
+              tooltip: 'Select all (visible)',
+              onPressed: visibleActive.isEmpty
+                  ? null
+                  : () {
+                      setState(() {
+                        _selectionMode = true;
+                        _selectedQuestIds
+                          ..clear()
+                          ..addAll(visibleActive.map((q) => q.id));
+                      });
+                    },
+              icon: const Icon(LucideIcons.checkSquare),
+            ),
+            IconButton(
+              tooltip: 'Clear selection',
+              onPressed: _selectedQuestIds.isEmpty
+                  ? null
+                  : _exitSelectionMode,
+              icon: const Icon(LucideIcons.square),
+            ),
+          ],
         ],
       ),
       body: PageEntrance(
@@ -576,7 +1044,7 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerPr
                               final isNarrow = constraints.maxWidth < 520;
 
                               final sortButton = TextButton.icon(
-                                onPressed: () => _openSortAndFilterDialog(userStats),
+                                onPressed: () => _openSortAndFilterDialog(skills),
                                 icon: const Icon(LucideIcons.slidersHorizontal, size: 16, color: AppTheme.textSecondary),
                                 label: Text(
                                   _activeFilterCount > 0 ? 'Sort & Filter ($_activeFilterCount)' : 'Sort & Filter',
@@ -591,7 +1059,10 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerPr
                               );
 
                               final addButton = ElevatedButton.icon(
-                                onPressed: () => showMissionDialog(context, ref),
+                                onPressed: () {
+                                  final presetDomain = (_domainView == 'body' || _domainView == 'mind') ? _domainView : null;
+                                  showMissionDialog(context, ref, presetDomain: presetDomain);
+                                },
                                 icon: const Icon(LucideIcons.plus, size: 16),
                                 label: const Text('New'),
                                 style: ElevatedButton.styleFrom(
@@ -637,6 +1108,17 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerPr
                             },
                           ),
                         ),
+
+                        const SizedBox(height: 12),
+                        LayoutBuilder(
+                          builder: (context, constraints) {
+                            final isWide = constraints.maxWidth >= 900;
+                            return _buildDomainSelector(isWide: isWide);
+                          },
+                        ),
+
+                        const SizedBox(height: 12),
+                        _buildQuickFilterRow(),
                       ],
                     ),
                   ),
@@ -669,109 +1151,410 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerPr
         ),
       ),
       floatingActionButton: null,
+      bottomNavigationBar: inSelection
+          ? SafeArea(
+              top: false,
+              child: Container(
+                decoration: BoxDecoration(
+                  color: AppTheme.cardBg.withValues(alpha: 0.98),
+                  border: Border(
+                    top: BorderSide(color: AppTheme.borderColor.withValues(alpha: 0.8)),
+                  ),
+                ),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                child: Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  runSpacing: 10,
+                  spacing: 10,
+                  children: [
+                    Text(
+                      '${_selectedQuestIds.length} selected',
+                      style: const TextStyle(color: AppTheme.textSecondary, fontWeight: FontWeight.w800),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: _selectedQuestIds.isEmpty ? null : () => _bulkArchiveSelected(context),
+                      icon: const Icon(LucideIcons.archive, size: 16),
+                      label: const Text('Archive'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.redAccent,
+                        side: const BorderSide(color: Colors.redAccent),
+                      ),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: _selectedQuestIds.isEmpty ? null : () => _bulkChangeSkill(context),
+                      icon: const Icon(LucideIcons.target, size: 16),
+                      label: const Text('Skill'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppTheme.textSecondary,
+                        side: const BorderSide(color: AppTheme.borderColor),
+                      ),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: _selectedQuestIds.isEmpty ? null : () => _bulkChangePriority(context),
+                      icon: const Icon(LucideIcons.flame, size: 16),
+                      label: const Text('Priority'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppTheme.textSecondary,
+                        side: const BorderSide(color: AppTheme.borderColor),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          : null,
+    );
+  }
+
+  Widget _buildQuickFilterRow() {
+    final runningSelected = _statusFilter == 'running';
+    final pausedSelected = _statusFilter == 'paused';
+
+    return CyberCard(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      child: Row(
+        children: [
+          const Icon(LucideIcons.filter, size: 16, color: AppTheme.textSecondary),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                PremiumFilterChip(
+                  selected: runningSelected,
+                  label: 'Running',
+                  icon: LucideIcons.play,
+                  tooltip: 'Show only missions with a running focus session.',
+                  onSelected: (_) {
+                    setState(() {
+                      _statusFilter = runningSelected ? 'all' : 'running';
+                    });
+                    unawaited(_persistViewPrefs());
+                  },
+                ),
+                PremiumFilterChip(
+                  selected: pausedSelected,
+                  label: 'Paused',
+                  icon: LucideIcons.pause,
+                  tooltip: 'Show only missions with a paused focus session.',
+                  onSelected: (_) {
+                    setState(() {
+                      _statusFilter = pausedSelected ? 'all' : 'paused';
+                    });
+                    unawaited(_persistViewPrefs());
+                  },
+                ),
+                PremiumFilterChip(
+                  selected: _dueOnly,
+                  label: 'Due',
+                  icon: LucideIcons.calendarClock,
+                  tooltip: 'Show missions due today (or overdue).',
+                  onSelected: (_) {
+                    setState(() => _dueOnly = !_dueOnly);
+                    unawaited(_persistViewPrefs());
+                  },
+                ),
+                PremiumFilterChip(
+                  selected: _highPriorityOnly,
+                  label: 'High priority',
+                  icon: LucideIcons.flame,
+                  tooltip: 'Show missions with priority A/S.',
+                  onSelected: (_) {
+                    setState(() => _highPriorityOnly = !_highPriorityOnly);
+                    unawaited(_persistViewPrefs());
+                  },
+                ),
+              ],
+            ),
+          ),
+          if (_activeFilterCount > 0) ...[
+            const SizedBox(width: 10),
+            Text(
+              '$_activeFilterCount',
+              style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12, fontWeight: FontWeight.w800),
+            ),
+          ],
+        ],
+      ),
     );
   }
 
   Widget _buildQuestList(List<Quest> quests, {required bool isActive}) {
     final myDeviceId = ref.watch(deviceIdentityProvider).valueOrNull?.id;
-    if (quests.isEmpty) {
-      return LayoutBuilder(
-        builder: (context, constraints) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isWide = constraints.maxWidth >= 900;
+
+        bool matchesDomain(Quest q, String domain) {
+          final d = (q.domain ?? '').trim().toLowerCase();
+          return d == domain;
+        }
+
+        final bodyQuests = quests.where((q) => matchesDomain(q, 'body')).toList(growable: false);
+        final mindQuests = quests.where((q) => matchesDomain(q, 'mind')).toList(growable: false);
+        final unassignedQuests = quests.where((q) {
+          final d = (q.domain ?? '').trim().toLowerCase();
+          return d.isEmpty || (d != 'body' && d != 'mind');
+        }).toList(growable: false);
+
+        List<Quest> displayQuests;
+        switch (_domainView) {
+          case 'body':
+            displayQuests = bodyQuests;
+            break;
+          case 'mind':
+            displayQuests = mindQuests;
+            break;
+          case 'all':
+          default:
+            displayQuests = quests;
+            break;
+        }
+
+        if (displayQuests.isEmpty) {
+          final emptyTitle = _domainView == 'body'
+              ? 'No body missions found'
+              : (_domainView == 'mind' ? 'No mind missions found' : 'No missions found');
+
           return SingleChildScrollView(
             padding: const EdgeInsets.all(16.0),
             child: ConstrainedBox(
               constraints: BoxConstraints(minHeight: (constraints.maxHeight - 32).clamp(0.0, double.infinity)),
               child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 520),
-                  child: CyberCard(
-                    padding: const EdgeInsets.all(18),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(LucideIcons.searchX, size: 36, color: AppTheme.primary),
-                        const SizedBox(height: 10),
-                        const Text(
-                          'No missions found',
-                          style: TextStyle(color: AppTheme.textPrimary, fontWeight: FontWeight.w800),
-                        ),
-                        const SizedBox(height: 6),
-                        const Text(
-                          'Try clearing filters or adjusting your search.',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(color: AppTheme.textSecondary, height: 1.4),
-                        ),
-                        const SizedBox(height: 14),
-                        Wrap(
-                          spacing: 10,
-                          runSpacing: 10,
-                          alignment: WrapAlignment.center,
-                          children: [
-                            OutlinedButton.icon(
-                              onPressed: () {
-                                _searchController.clear();
-                                setState(() {
-                                  _skillFilterId = null;
-                                  _statusFilter = 'all';
-                                  _difficultyFilter = 'all';
-                                  _priorityFilter = 'all';
-                                });
-                              },
-                              icon: const Icon(LucideIcons.filterX, size: 16),
-                              label: const Text('Clear filters'),
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: AppTheme.textSecondary,
-                                side: const BorderSide(color: AppTheme.borderColor),
-                              ),
-                            ),
-                            ElevatedButton.icon(
-                              onPressed: () => showMissionDialog(context, ref),
-                              icon: const Icon(LucideIcons.plus, size: 16),
-                              label: const Text('Create mission'),
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: AppTheme.primary,
-                                foregroundColor: Colors.black,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
+                child: PremiumEmptyState(
+                  icon: const Icon(LucideIcons.searchX),
+                  title: emptyTitle,
+                  message: 'Try clearing filters or adjusting your search.',
+                  actions: [
+                    OutlinedButton.icon(
+                      onPressed: () {
+                        _searchController.clear();
+                        setState(() {
+                          _skillFilterId = null;
+                          _statusFilter = 'all';
+                          _difficultyFilter = 'all';
+                          _priorityFilter = 'all';
+                          _typeFilter = 'all';
+                        });
+                      },
+                      icon: const Icon(LucideIcons.filterX, size: 16),
+                      label: const Text('Clear filters'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppTheme.textSecondary,
+                        side: const BorderSide(color: AppTheme.borderColor),
+                      ),
                     ),
-                  ),
+                    ElevatedButton.icon(
+                      onPressed: () {
+                        final presetDomain = (_domainView == 'body' || _domainView == 'mind') ? _domainView : null;
+                        showMissionDialog(context, ref, presetDomain: presetDomain);
+                      },
+                      icon: const Icon(LucideIcons.plus, size: 16),
+                      label: const Text('New mission'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppTheme.primary,
+                        foregroundColor: Colors.black,
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
           );
-        },
-      );
-    }
+        }
 
-    final userStats = ref.read(userProvider);
-    final focusState = userStats.focus;
-    final blockingSession = focusState.openSessions.cast<FocusOpenSession?>().firstWhere(
-      (s) => s != null && s.status != 'abandoned',
-      orElse: () => null,
-    );
-    Quest? blockingQuest;
-    if (blockingSession != null) {
-      try {
-        blockingQuest = userStats.quests.firstWhere((q) => q.id == blockingSession.questId);
-      } catch (_) {}
-    }
-    final today = DateTime.now();
-    final todayMissions = quests.where((q) {
-      final startMs = q.startDateMs;
-      if (startMs == null) return true;
-      return _isSameDay(DateTime.fromMillisecondsSinceEpoch(startMs), today);
-    }).toList();
+        final userStats = ref.read(userProvider);
+        final focusState = userStats.focus;
+        final questsById = <String, Quest>{
+          for (final q in userStats.quests) q.id: q,
+        };
+        final blockingSession = focusState.openSessions.cast<FocusOpenSession?>().firstWhere(
+          (s) => s != null && s.status != 'abandoned',
+          orElse: () => null,
+        );
+        Quest? blockingQuest;
+        if (blockingSession != null) {
+          try {
+            blockingQuest = userStats.quests.firstWhere((q) => q.id == blockingSession.questId);
+          } catch (_) {}
+        }
 
-    final extraMissions = quests.where((q) {
-      final startMs = q.startDateMs;
-      if (startMs == null) return false;
-      return !_isSameDay(DateTime.fromMillisecondsSinceEpoch(startMs), today);
-    }).toList();
+        final today = DateTime.now();
 
-    Widget buildSection(String title, List<Quest> list) {
+        ({List<Quest> today, List<Quest> extra}) splitByDate(List<Quest> source) {
+          final todayList = <Quest>[];
+          final extraList = <Quest>[];
+          for (final q in source) {
+            final startMs = q.startDateMs;
+            if (startMs == null) {
+              todayList.add(q);
+              continue;
+            }
+            final dt = DateTime.fromMillisecondsSinceEpoch(startMs);
+            if (_isSameDay(dt, today)) {
+              todayList.add(q);
+            } else {
+              extraList.add(q);
+            }
+          }
+          return (today: todayList, extra: extraList);
+        }
+
+        final splitDisplay = splitByDate(displayQuests);
+        final todayMissions = splitDisplay.today;
+        final extraMissions = splitDisplay.extra;
+
+        bool isOverdue(Quest q) {
+          if (q.dueDateMs == null) return false;
+          final due = DateTime.fromMillisecondsSinceEpoch(q.dueDateMs!);
+          final isPastDue = DateTime.now().isAfter(DateTime(due.year, due.month, due.day, 23, 59, 59));
+          return isPastDue && (q.frequency ?? '').toLowerCase() != 'daily';
+        }
+
+        Widget buildBodyCommandCard() {
+          final overdue = displayQuests.where(isOverdue).length;
+          final todayCount = todayMissions.length;
+          final extraCount = extraMissions.length;
+
+          void create({String? title, String? desc}) {
+            showMissionDialog(
+              context,
+              ref,
+              presetDomain: 'body',
+              presetTitle: title,
+              presetDescription: desc,
+            );
+          }
+
+          Widget metricPill(String label, String value, {Color? valueColor}) {
+            return Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: AppTheme.background,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: AppTheme.borderColor.withValues(alpha: 0.6)),
+              ),
+              child: RichText(
+                text: TextSpan(
+                  style: const TextStyle(fontSize: 11, color: AppTheme.textSecondary, fontWeight: FontWeight.w700),
+                  children: [
+                    TextSpan(text: '$label '),
+                    TextSpan(
+                      text: value,
+                      style: TextStyle(color: valueColor ?? AppTheme.textPrimary, fontWeight: FontWeight.w900),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }
+
+          return CyberCard(
+            padding: AppTheme.cardPaddingStandard,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    const Icon(LucideIcons.activity, size: 18, color: AppTheme.primary),
+                    const SizedBox(width: 10),
+                    const Expanded(
+                      child: Text(
+                        'Body missions command deck',
+                        style: TextStyle(color: AppTheme.textPrimary, fontWeight: FontWeight.w900),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => setState(() => _domainView = 'all'),
+                      child: const Text('View all', style: TextStyle(color: AppTheme.textSecondary)),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    metricPill('Today', '$todayCount'),
+                    metricPill('Scheduled', '$extraCount'),
+                    metricPill('Overdue', '$overdue', valueColor: overdue > 0 ? Colors.redAccent : AppTheme.textPrimary),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: ElevatedButton.icon(
+                        onPressed: () => create(),
+                        icon: const Icon(LucideIcons.plus, size: 16),
+                        label: const Text('New body mission'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppTheme.primary,
+                          foregroundColor: Colors.black,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                const Text(
+                  'Quick templates',
+                  style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    OutlinedButton(
+                      onPressed: () => create(title: 'Walk 20 minutes', desc: 'Zone 2 pace. No excuses.'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppTheme.textSecondary,
+                        side: const BorderSide(color: AppTheme.borderColor),
+                      ),
+                      child: const Text('Walk 20m'),
+                    ),
+                    OutlinedButton(
+                      onPressed: () => create(title: 'Push-ups', desc: '3 sets. Stop 2 reps before failure.'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppTheme.textSecondary,
+                        side: const BorderSide(color: AppTheme.borderColor),
+                      ),
+                      child: const Text('Push-ups'),
+                    ),
+                    OutlinedButton(
+                      onPressed: () => create(title: 'Stretch & mobility', desc: '10 minutes: hips/hamstrings/shoulders.'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppTheme.textSecondary,
+                        side: const BorderSide(color: AppTheme.borderColor),
+                      ),
+                      child: const Text('Mobility 10m'),
+                    ),
+                    OutlinedButton(
+                      onPressed: () => create(title: 'Hydrate', desc: 'Drink water now. Then again in 1 hour.'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppTheme.textSecondary,
+                        side: const BorderSide(color: AppTheme.borderColor),
+                      ),
+                      child: const Text('Hydrate'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          );
+        }
+
+        final splitBody = splitByDate(bodyQuests);
+        final splitMind = splitByDate(mindQuests);
+        final splitUnassigned = splitByDate(unassignedQuests);
+
+        final showAllWideSplit = isWide && _domainView == 'all' && (bodyQuests.isNotEmpty || mindQuests.isNotEmpty);
+        final useInternalTwoCol = isWide && !showAllWideSplit;
+
+        Widget buildSection(String title, List<Quest> list, {required bool useTwoCols}) {
       if (list.isEmpty) return const SizedBox();
 
       // Group sub-missions under their parent for display.
@@ -841,16 +1624,16 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerPr
           statusColor = Colors.redAccent;
         }
 
-        String startLabel = 'Start';
+        String startLabel = 'Start Focus';
         IconData startIcon = LucideIcons.play;
         if (ownedByOtherDevice) {
           startLabel = 'Continue here';
           startIcon = LucideIcons.arrowRight;
         } else if (isRunning) {
-          startLabel = 'Open';
+          startLabel = 'Open Focus';
           startIcon = LucideIcons.externalLink;
         } else if (isPaused) {
-          startLabel = 'Resume';
+          startLabel = 'Resume Focus';
           startIcon = LucideIcons.play;
         } else if (isOtherMissionOpen) {
           startLabel = 'Locked';
@@ -868,6 +1651,19 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerPr
           showOverdue = isPastDue && (quest.frequency ?? '').toLowerCase() != 'daily';
         }
 
+        final selectionActive = isActive && _selectionMode;
+        final selected = selectionActive && _selectedQuestIds.contains(quest.id);
+
+        final onLongPress = isActive
+            ? () {
+                if (!_selectionMode) {
+                  _enterSelectionModeWith(quest.id);
+                } else {
+                  _toggleSelected(quest.id);
+                }
+              }
+            : null;
+
         return Padding(
           padding: padding,
           child: QuestCard(
@@ -880,33 +1676,83 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerPr
             statusColor: statusColor,
             showOverdue: showOverdue,
             overdueLabel: 'Past due',
-            onAddSubMission: isActive && allowAddSubMission && !quest.completed
+            selectionMode: selectionActive,
+            selected: selected,
+            onLongPress: onLongPress,
+            onDetails: selectionActive
+                ? null
+                : () {
+              final hasChildren = (childrenByParent[quest.id]?.isNotEmpty ?? false);
+
+              String? skillName;
+              final skillId = quest.skillId;
+              if (skillId != null) {
+                final user = ref.read(userProvider);
+                final idx = user.skills.indexWhere((s) => s.id == skillId);
+                if (idx >= 0) {
+                  skillName = user.skills[idx].title;
+                }
+              }
+
+              unawaited(
+                showMissionDetailsPanel(
+                  context,
+                  quest: quest,
+                  history: focusState.history,
+                  questsById: questsById,
+                  rollupSubMissions: hasChildren,
+                  skillName: skillName,
+                ),
+              );
+            },
+            onPlanSession: selectionActive
+                ? null
+                : isActive && !quest.completed && !isRunning && !isPaused
+                ? () {
+                    // Planning should not start a session; it just opens the
+                    // Focus screen with this mission selected.
+                    context.go('/focus?missionId=${quest.id}');
+                  }
+                : null,
+            onAddSubMission: selectionActive
+                ? null
+                : isActive && allowAddSubMission && !quest.completed
                 ? () => showMissionDialog(context, ref, parentQuestId: quest.id)
                 : null,
-            onComplete: isActive && allowCompleteTap
-                ? () {
-                    if (quest.progress < 100) {
-                      context.push('/focus', extra: quest.id);
-                    } else {
-                      ref.read(userProvider.notifier).completeQuest(quest.id);
-                    }
-                  }
-                : null,
-            onCompleteWithoutStarting: isActive && allowCompleteTap && !quest.completed
-                ? () {
-                    _handleCompleteWithoutStarting(
-                      context: context,
-                      quest: quest,
-                      session: session,
-                    );
-                  }
-                : null,
+            onComplete: selectionActive
+                ? () => _toggleSelected(quest.id)
+                : isActive && allowCompleteTap
+                    ? () {
+                        if (quest.progress < 100) {
+                          context.push('/focus', extra: quest.id);
+                        } else {
+                          ref.read(userProvider.notifier).completeQuest(quest.id);
+                        }
+                      }
+                    : null,
+            onCompleteWithoutStarting: selectionActive
+                ? null
+                : isActive && allowCompleteTap && !quest.completed
+                    ? () {
+                        _handleCompleteWithoutStarting(
+                          context: context,
+                          quest: quest,
+                          session: session,
+                        );
+                      }
+                    : null,
             completeWithoutStartingLabel: 'Complete (no focus)',
-            onEdit: isActive ? () => showMissionDialog(context, ref, quest: quest) : null,
-            onDelete: () => _showDeleteConfirmation(context, quest.id),
+            onEdit: selectionActive
+                ? null
+                : isActive
+                    ? () => showMissionDialog(context, ref, quest: quest)
+                    : null,
+            onDelete: selectionActive ? null : () => _showDeleteConfirmation(context, quest.id),
             startLabel: startLabel,
             startIcon: startIcon,
-            onStart: isActive && allowStart
+            onStart: selectionActive
+                ? null
+                : isActive && allowStart
                 ? () {
                     if (isOtherMissionOpen) {
                       final title = blockingQuest?.title ?? 'a mission';
@@ -936,6 +1782,7 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerPr
                     ref.read(userProvider.notifier).updateFocusSettings(
                           focusSettings.copyWith(mode: 'stopwatch'),
                         );
+                    unawaited(HapticsService.playStart(enabled: ref.read(userProvider).ui.hapticsEnabled));
                     final ok = ref.read(userProvider.notifier).startFocus(quest.id);
                     if (!ok) {
                       AppToast.show(
@@ -950,26 +1797,21 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerPr
                     context.go('/focus?missionId=${quest.id}');
                   }
                 : null,
-            onAbandon: isActive && session != null && (isPaused || isRunning)
+            onAbandon: selectionActive
+                ? null
+                : isActive && session != null && (isPaused || isRunning)
                 ? () {
                     final before = session!;
                     final beforeActiveId = focusState.activeSessionId;
-                    ref.read(userProvider.notifier).abandonMission(before.id);
-
-                    final messenger = ScaffoldMessenger.of(context);
-                    // ignore: unused_local_variable
-                    messenger.hideCurrentSnackBar();
-                    AppToast.show(
-                      context,
-                      message: 'Mission abandoned.',
-                      actionLabel: 'Undo',
-                      onAction: () {
-                        ref.read(userProvider.notifier).restoreOpenSession(
-                              before,
-                              activeSessionId: beforeActiveId,
-                            );
-                      },
-                      duration: const Duration(seconds: 8),
+                    unawaited(
+                      _handleAbandonMission(
+                        context: context,
+                        session: before,
+                        missionTitle: quest.title,
+                        beforeActiveSessionId: beforeActiveId,
+                        ownedByDeviceLabel: ownedByOtherDevice ? before.deviceLabel : null,
+                        toastMessage: 'Mission abandoned.',
+                      ),
                     );
                   }
                 : null,
@@ -1009,6 +1851,34 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerPr
         }
       }
 
+      final sectionBody = useTwoCols
+          ? Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (var i = 0; i < cards.length; i += 2) cards[i],
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (var i = 1; i < cards.length; i += 2) cards[i],
+                    ],
+                  ),
+                ),
+              ],
+            )
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: cards,
+            );
+
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -1016,20 +1886,20 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerPr
             padding: const EdgeInsets.only(bottom: 8.0, top: 8.0),
             child: Text(
               title,
-              style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12, letterSpacing: 1.1),
+              style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12, letterSpacing: 0.6),
             ),
           ),
-          ...cards,
+          sectionBody,
         ],
       );
     }
 
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
+        return ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
         if (isActive && blockingSession != null) ...[
           CyberCard(
-            padding: const EdgeInsets.all(16),
+            padding: AppTheme.cardPaddingStandard,
             child: Row(
               children: [
                 Icon(
@@ -1079,21 +1949,16 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerPr
                   onPressed: () {
                     final before = blockingSession;
                     final beforeActiveId = focusState.activeSessionId;
-                    ref.read(userProvider.notifier).abandonMission(before.id);
-
-                    final messenger = ScaffoldMessenger.of(context);
-                    messenger.hideCurrentSnackBar();
-                    AppToast.show(
-                      context,
-                      message: 'Mission abandoned. You can start a new one now.',
-                      actionLabel: 'Undo',
-                      onAction: () {
-                        ref.read(userProvider.notifier).restoreOpenSession(
-                              before,
-                              activeSessionId: beforeActiveId,
-                            );
-                      },
-                      duration: const Duration(seconds: 8),
+                    final title = blockingQuest?.title ?? 'Mission';
+                    unawaited(
+                      _handleAbandonMission(
+                        context: context,
+                        session: before,
+                        missionTitle: title,
+                        beforeActiveSessionId: beforeActiveId,
+                        ownedByDeviceLabel: before.deviceLabel,
+                        toastMessage: 'Mission abandoned. You can start a new one now.',
+                      ),
                     );
                   },
                   style: OutlinedButton.styleFrom(
@@ -1107,13 +1972,50 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerPr
           ),
           const SizedBox(height: 16),
         ],
+
+        if (isActive && _domainView == 'body') ...[
+          buildBodyCommandCard(),
+          const SizedBox(height: 16),
+        ],
+
         if (isActive) ...[
-          buildSection('TODAY', todayMissions),
-          buildSection('EXTRA MISSIONS', extraMissions),
-          if (extraMissions.isEmpty) ...[
+          if (showAllWideSplit) ...[
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      buildSection('Body — Today', splitBody.today, useTwoCols: false),
+                      buildSection('Body — Extra', splitBody.extra, useTwoCols: false),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      buildSection('Mind — Today', splitMind.today, useTwoCols: false),
+                      buildSection('Mind — Extra', splitMind.extra, useTwoCols: false),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            if (unassignedQuests.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              buildSection('Unassigned', splitUnassigned.today + splitUnassigned.extra, useTwoCols: false),
+            ],
+          ] else ...[
+            buildSection('Today', todayMissions, useTwoCols: useInternalTwoCol),
+            buildSection('Extra missions', extraMissions, useTwoCols: useInternalTwoCol),
+          ],
+          if (!showAllWideSplit && extraMissions.isEmpty) ...[
             const SizedBox(height: 10),
             CyberCard(
-              padding: const EdgeInsets.all(16),
+              padding: AppTheme.cardPaddingStandard,
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -1136,7 +2038,10 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerPr
                         Align(
                           alignment: Alignment.centerLeft,
                           child: ElevatedButton.icon(
-                            onPressed: () => showMissionDialog(context, ref),
+                            onPressed: () {
+                              final presetDomain = (_domainView == 'body' || _domainView == 'mind') ? _domainView : null;
+                              showMissionDialog(context, ref, presetDomain: presetDomain);
+                            },
                             icon: const Icon(LucideIcons.plus, size: 16),
                             label: const Text('Create mission'),
                             style: ElevatedButton.styleFrom(
@@ -1153,12 +2058,43 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerPr
             ),
           ],
         ] else ...[
-          buildSection('COMPLETED', quests),
+          if (showAllWideSplit) ...[
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      buildSection('BODY — COMPLETED', bodyQuests, useTwoCols: false),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      buildSection('MIND — COMPLETED', mindQuests, useTwoCols: false),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            if (unassignedQuests.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              buildSection('UNASSIGNED — COMPLETED', unassignedQuests, useTwoCols: false),
+            ],
+          ] else ...[
+            buildSection('COMPLETED', displayQuests, useTwoCols: useInternalTwoCol),
+          ],
         ],
 
         // Ensure the last card/buttons can scroll fully above the bottom navbar.
         SizedBox(height: 90 + MediaQuery.of(context).padding.bottom),
-      ],
+          ],
+        );
+      },
     );
   }
 
