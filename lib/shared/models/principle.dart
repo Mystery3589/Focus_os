@@ -1,6 +1,8 @@
 import 'principle_rule.dart';
 
 class Principle {
+  static const Object _unset = Object();
+
   final String id;
   final String title;
   final String? notes;
@@ -69,8 +71,8 @@ class Principle {
     bool? active,
     int? createdAtMs,
     PrincipleRule? rule,
-    int? lastTriggeredAtMs,
-    int? lastNotifiedAtMs,
+    Object? lastTriggeredAtMs = _unset,
+    Object? lastNotifiedAtMs = _unset,
   }) {
     return Principle(
       id: id ?? this.id,
@@ -80,8 +82,8 @@ class Principle {
       active: active ?? this.active,
       createdAtMs: createdAtMs ?? this.createdAtMs,
       rule: rule ?? this.rule,
-      lastTriggeredAtMs: lastTriggeredAtMs ?? this.lastTriggeredAtMs,
-      lastNotifiedAtMs: lastNotifiedAtMs ?? this.lastNotifiedAtMs,
+      lastTriggeredAtMs: lastTriggeredAtMs == _unset ? this.lastTriggeredAtMs : lastTriggeredAtMs as int?,
+      lastNotifiedAtMs: lastNotifiedAtMs == _unset ? this.lastNotifiedAtMs : lastNotifiedAtMs as int?,
     );
   }
 }

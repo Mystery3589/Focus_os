@@ -25,6 +25,7 @@ class HabitsScreen extends ConsumerStatefulWidget {
 class _HabitsScreenState extends ConsumerState<HabitsScreen> {
   DateTime _selectedDay = DateTime.now();
   bool _showArchived = false;
+  String _ideasKind = 'build';
 
   late final TextEditingController _buildIntentController;
   late final TextEditingController _breakIntentController;
@@ -300,85 +301,15 @@ class _HabitsScreenState extends ConsumerState<HabitsScreen> {
           ],
           bottom: const TabBar(
             tabs: [
-              Tab(text: 'Build'),
-              Tab(text: 'Break'),
               Tab(text: 'Tracker'),
+              Tab(text: 'Ideas'),
+              Tab(text: 'Insights'),
             ],
           ),
         ),
         body: PageEntrance(
           child: TabBarView(
             children: [
-              SingleChildScrollView(
-                padding: const EdgeInsets.only(bottom: 96),
-                child: PageContainer(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _intentComposer(
-                        title: 'Convert into a habit',
-                        subtitle: 'Write what you want to become consistent at. Keep it small and specific.',
-                        controller: _buildIntentController,
-                        kind: 'build',
-                        buttonText: 'Add to build list',
-                        icon: LucideIcons.sparkles,
-                      ),
-                      const SizedBox(height: 12),
-                      Row(
-                        children: [
-                          Switch(
-                            value: _showArchived,
-                            onChanged: (v) => setState(() => _showArchived = v),
-                            activeThumbColor: AppTheme.primary,
-                          ),
-                          const SizedBox(width: 8),
-                          const Text('Show archived', style: TextStyle(color: AppTheme.textSecondary)),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                      _buildIntentList(
-                        intents: buildIntents,
-                        emptyText: 'Nothing here yet. Add something you want to build, then convert it into a tracked Habit.',
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              SingleChildScrollView(
-                padding: const EdgeInsets.only(bottom: 96),
-                child: PageContainer(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _intentComposer(
-                        title: 'Remove a habit from me',
-                        subtitle: 'Write what you want to stop. Convert it into a Doctrine principle so the app can watch for violations (MVP rules).',
-                        controller: _breakIntentController,
-                        kind: 'break',
-                        buttonText: 'Add to break list',
-                        icon: LucideIcons.shield,
-                      ),
-                      const SizedBox(height: 12),
-                      Row(
-                        children: [
-                          Switch(
-                            value: _showArchived,
-                            onChanged: (v) => setState(() => _showArchived = v),
-                            activeThumbColor: AppTheme.primary,
-                          ),
-                          const SizedBox(width: 8),
-                          const Text('Show archived', style: TextStyle(color: AppTheme.textSecondary)),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                      _buildIntentList(
-                        intents: breakIntents,
-                        emptyText: 'Nothing here yet. Add something you want to remove, then convert it into Doctrine.',
-                      ),
-                    ],
-                  ),
-                ),
-              ),
               _HabitTrackerTab(
                 selectedDay: _selectedDay,
                 showArchived: _showArchived,
@@ -391,6 +322,102 @@ class _HabitsScreenState extends ConsumerState<HabitsScreen> {
                 onDayChanged: (d) => setState(() => _selectedDay = d),
                 onShowArchivedChanged: (v) => setState(() => _showArchived = v),
               ),
+              SingleChildScrollView(
+                padding: const EdgeInsets.only(bottom: 96),
+                child: PageContainer(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      CyberCard(
+                        padding: const EdgeInsets.all(14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            const Text(
+                              'Habit ideas',
+                              style: TextStyle(color: AppTheme.textPrimary, fontWeight: FontWeight.w900),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              'Capture what you want to build or break. Convert build → a tracked habit. Convert break → Doctrine.',
+                              style: TextStyle(color: AppTheme.textSecondary.withValues(alpha: 0.95), fontSize: 12),
+                            ),
+                            const SizedBox(height: 12),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: SegmentedButton<String>(
+                                    segments: const [
+                                      ButtonSegment<String>(
+                                        value: 'build',
+                                        label: Text('Build'),
+                                        icon: Icon(LucideIcons.sparkles, size: 16),
+                                      ),
+                                      ButtonSegment<String>(
+                                        value: 'break',
+                                        label: Text('Break'),
+                                        icon: Icon(LucideIcons.shield, size: 16),
+                                      ),
+                                    ],
+                                    selected: {_ideasKind},
+                                    onSelectionChanged: (s) {
+                                      if (s.isEmpty) return;
+                                      setState(() => _ideasKind = s.first);
+                                    },
+                                  ),
+                                ),
+                                const SizedBox(width: 14),
+                                Row(
+                                  children: [
+                                    Switch(
+                                      value: _showArchived,
+                                      onChanged: (v) => setState(() => _showArchived = v),
+                                      activeThumbColor: AppTheme.primary,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    const Text('Show archived', style: TextStyle(color: AppTheme.textSecondary)),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      if (_ideasKind == 'build') ...[
+                        _intentComposer(
+                          title: 'Convert into a habit',
+                          subtitle: 'Write what you want to become consistent at. Keep it small and specific.',
+                          controller: _buildIntentController,
+                          kind: 'build',
+                          buttonText: 'Add to build list',
+                          icon: LucideIcons.sparkles,
+                        ),
+                        const SizedBox(height: 12),
+                        _buildIntentList(
+                          intents: buildIntents,
+                          emptyText: 'Nothing here yet. Add something you want to build, then convert it into a tracked Habit.',
+                        ),
+                      ] else ...[
+                        _intentComposer(
+                          title: 'Remove a habit from me',
+                          subtitle: 'Write what you want to stop. Convert it into a Doctrine principle so the app can watch for violations (MVP rules).',
+                          controller: _breakIntentController,
+                          kind: 'break',
+                          buttonText: 'Add to break list',
+                          icon: LucideIcons.shield,
+                        ),
+                        const SizedBox(height: 12),
+                        _buildIntentList(
+                          intents: breakIntents,
+                          emptyText: 'Nothing here yet. Add something you want to remove, then convert it into Doctrine.',
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              const _HabitInsightsTab(),
             ],
           ),
         ),
@@ -399,7 +426,82 @@ class _HabitsScreenState extends ConsumerState<HabitsScreen> {
   }
 }
 
-class _HabitTrackerTab extends ConsumerWidget {
+class _HabitInsightsTab extends ConsumerWidget {
+  const _HabitInsightsTab();
+
+  DateTime _dayStart(DateTime d) => DateTime(d.year, d.month, d.day);
+
+  int _dayKey(DateTime d) => d.year * 10000 + d.month * 100 + d.day;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final stats = ref.watch(userProvider);
+
+    final today = _dayStart(DateTime.now());
+    final todayKey = _dayKey(today);
+    final habits = stats.habits;
+    final activeHabits = habits.where((h) => !h.archived).toList();
+    final completedToday = activeHabits.where((h) => h.isCompletedForDayKey(todayKey)).length;
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.only(bottom: 96),
+      child: PageContainer(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            CyberCard(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Row(
+                    children: [
+                      Icon(LucideIcons.lineChart, color: AppTheme.primary, size: 18),
+                      SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'Habit insights',
+                          style: TextStyle(color: AppTheme.textPrimary, fontWeight: FontWeight.w900),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    'Today: $completedToday/${activeHabits.length} complete',
+                    style: TextStyle(color: AppTheme.textSecondary.withValues(alpha: 0.95)),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: () => context.go('/habits/analytics'),
+                          icon: const Icon(LucideIcons.lineChart, size: 18),
+                          label: const Text('Open habits analytics'),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: () => context.go('/stats'),
+                          icon: const Icon(LucideIcons.activity, size: 18),
+                          label: const Text('Open stats hub'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _HabitTrackerTab extends ConsumerStatefulWidget {
   final DateTime selectedDay;
   final bool showArchived;
   final DateTime Function(DateTime d) dayStart;
@@ -425,12 +527,139 @@ class _HabitTrackerTab extends ConsumerWidget {
   });
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final stats = ref.watch(userProvider);
-    final day = dayStart(selectedDay);
-    final key = dayKey(day);
+  ConsumerState<_HabitTrackerTab> createState() => _HabitTrackerTabState();
+}
 
-    final habits = stats.habits.where((h) => showArchived ? true : !h.archived).toList();
+class _HabitTrackerTabState extends ConsumerState<_HabitTrackerTab> {
+  late final TextEditingController _quickAddController;
+  late final TextEditingController _searchController;
+
+  String? _tagFilter;
+
+  @override
+  void initState() {
+    super.initState();
+    _quickAddController = TextEditingController();
+    _searchController = TextEditingController();
+  }
+
+  @override
+  void dispose() {
+    _quickAddController.dispose();
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  bool _sameDay(DateTime a, DateTime b) => a.year == b.year && a.month == b.month && a.day == b.day;
+
+  void _showUndoSnackBar(Habit habit) {
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text('Marked "${habit.title}" complete.'),
+        action: SnackBarAction(
+          label: 'Undo',
+          onPressed: () {
+            final ok = ref.read(userProvider.notifier).undoHabitCompletionToday(habit.id);
+            if (!ok) {
+              AppToast.show(
+                context,
+                message: 'Undo expired (you can only undo today within a few minutes).',
+                icon: LucideIcons.info,
+              );
+            }
+          },
+        ),
+        duration: const Duration(seconds: 6),
+      ),
+    );
+  }
+
+  Widget _mini7DayStrip({
+    required Habit habit,
+    required DateTime endDay,
+    required bool enabled,
+    required void Function(DateTime day) onTapDay,
+    required int Function(DateTime d) dayKey,
+    required DateTime Function(DateTime d) dayStart,
+  }) {
+    final compact = Theme.of(context).extension<AppUiDensity>()?.compact ?? false;
+    final cell = compact ? 14.0 : 16.0;
+    final gap = compact ? 5.0 : 6.0;
+
+    final today = dayStart(DateTime.now());
+
+    final days = <DateTime>[];
+    var d = dayStart(endDay);
+    for (var i = 0; i < 7; i++) {
+      days.add(d.subtract(Duration(days: 6 - i)));
+    }
+
+    return Row(
+      children: [
+        for (final day in days) ...[
+          Builder(
+            builder: (context) {
+              final key = dayKey(day);
+              final done = habit.isCompletedForDayKey(key);
+              final isFuture = day.isAfter(today);
+              final canTap = enabled && !done && !isFuture;
+
+              final bg = done
+                  ? AppTheme.primary
+                  : (canTap ? AppTheme.background.withValues(alpha: 0.35) : Colors.transparent);
+              final border = done
+                  ? AppTheme.primary
+                  : (canTap ? AppTheme.primary.withValues(alpha: 0.45) : AppTheme.borderColor.withValues(alpha: 0.35));
+
+              return InkWell(
+                onTap: canTap ? () => onTapDay(day) : null,
+                borderRadius: BorderRadius.circular(6),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 120),
+                  curve: Curves.easeOut,
+                  width: cell,
+                  height: cell,
+                  decoration: BoxDecoration(
+                    color: bg,
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: border, width: 1),
+                  ),
+                ),
+              );
+            },
+          ),
+          SizedBox(width: gap),
+        ],
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final stats = ref.watch(userProvider);
+    final day = widget.dayStart(widget.selectedDay);
+    final key = widget.dayKey(day);
+
+    final today = widget.dayStart(DateTime.now());
+    final todayKey = widget.dayKey(today);
+    final isTodaySelected = _sameDay(day, today);
+
+    final q = _searchController.text.trim().toLowerCase();
+    final tagLower = _tagFilter?.toLowerCase();
+
+    final habits = stats.habits
+        .where((h) => widget.showArchived ? true : !h.archived)
+        .where((h) {
+          if (q.isEmpty) return true;
+          return h.title.toLowerCase().contains(q);
+        })
+        .where((h) {
+          if (tagLower == null || tagLower.isEmpty) return true;
+          return h.tags.any((t) => t.toLowerCase() == tagLower);
+        })
+        .toList();
 
     Future<void> showTemplates() async {
       final existingLower = stats.habits.map((h) => h.title.trim().toLowerCase()).toSet();
@@ -750,35 +979,211 @@ class _HabitTrackerTab extends ConsumerWidget {
                       const SizedBox(width: 10),
                       Expanded(
                         child: Text(
-                          fmtDay(day),
+                          widget.fmtDay(day),
                           style: const TextStyle(color: AppTheme.textPrimary, fontWeight: FontWeight.w700),
                         ),
                       ),
                       IconButton(
                         tooltip: 'Previous day',
-                        onPressed: () => onDayChanged(day.subtract(const Duration(days: 1))),
+                        onPressed: () => widget.onDayChanged(day.subtract(const Duration(days: 1))),
                         icon: const Icon(LucideIcons.chevronLeft, size: 18),
                       ),
                       IconButton(
                         tooltip: 'Next day',
-                        onPressed: () => onDayChanged(day.add(const Duration(days: 1))),
+                        onPressed: () => widget.onDayChanged(day.add(const Duration(days: 1))),
                         icon: const Icon(LucideIcons.chevronRight, size: 18),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    height: 40,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: 7,
+                      separatorBuilder: (context, index) => const SizedBox(width: 8),
+                      itemBuilder: (context, i) {
+                        final d = day.subtract(Duration(days: 6 - i));
+                        final selected = _sameDay(d, day);
+                        final isToday = _sameDay(d, today);
+                        final label = '${d.month}/${d.day}';
+                        return OutlinedButton(
+                          onPressed: () => widget.onDayChanged(d),
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            side: BorderSide(
+                              color: selected
+                                  ? AppTheme.primary.withValues(alpha: 0.9)
+                                  : AppTheme.borderColor.withValues(alpha: 0.35),
+                            ),
+                            backgroundColor: selected
+                                ? AppTheme.primary.withValues(alpha: 0.12)
+                                : (isToday ? AppTheme.textSecondary.withValues(alpha: 0.08) : null),
+                          ),
+                          child: Text(
+                            label,
+                            style: TextStyle(
+                              color: selected ? AppTheme.primary : AppTheme.textSecondary,
+                              fontWeight: selected ? FontWeight.w900 : FontWeight.w700,
+                              fontSize: 12,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _quickAddController,
+                          style: const TextStyle(color: AppTheme.textPrimary),
+                          decoration: InputDecoration(
+                            hintText: 'Quick add habit…',
+                            hintStyle: TextStyle(color: AppTheme.textSecondary.withValues(alpha: 0.8)),
+                            isDense: true,
+                            enabledBorder: OutlineInputBorder(
+                              borderSide: BorderSide(color: AppTheme.borderColor.withValues(alpha: 0.35)),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            focusedBorder: OutlineInputBorder(
+                              borderSide: BorderSide(color: AppTheme.primary.withValues(alpha: 0.9)),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                          ),
+                          onSubmitted: (v) {
+                            final t = v.trim();
+                            if (t.isEmpty) return;
+                            ref.read(userProvider.notifier).addHabit(t);
+                            _quickAddController.clear();
+                            FocusScope.of(context).unfocus();
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      ElevatedButton.icon(
+                        onPressed: () {
+                          final t = _quickAddController.text.trim();
+                          if (t.isEmpty) return;
+                          ref.read(userProvider.notifier).addHabit(t);
+                          _quickAddController.clear();
+                          FocusScope.of(context).unfocus();
+                        },
+                        icon: const Icon(LucideIcons.plusCircle, size: 18),
+                        label: const Text('Add'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _searchController,
+                    style: const TextStyle(color: AppTheme.textPrimary),
+                    decoration: InputDecoration(
+                      hintText: 'Search habits…',
+                      hintStyle: TextStyle(color: AppTheme.textSecondary.withValues(alpha: 0.8)),
+                      isDense: true,
+                      prefixIcon: const Icon(LucideIcons.search, size: 18),
+                      suffixIcon: q.isEmpty
+                          ? null
+                          : IconButton(
+                              tooltip: 'Clear search',
+                              onPressed: () => setState(() => _searchController.clear()),
+                              icon: const Icon(LucideIcons.x, size: 18),
+                            ),
+                      enabledBorder: OutlineInputBorder(
+                        borderSide: BorderSide(color: AppTheme.borderColor.withValues(alpha: 0.35)),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderSide: BorderSide(color: AppTheme.primary.withValues(alpha: 0.9)),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    onChanged: (_) => setState(() {}),
+                  ),
+                  const SizedBox(height: 10),
+                  Builder(
+                    builder: (context) {
+                      final tags = <String>{};
+                      for (final h in stats.habits) {
+                        if (!widget.showArchived && h.archived) continue;
+                        for (final t in h.tags) {
+                          final s = t.trim();
+                          if (s.isEmpty) continue;
+                          tags.add(s);
+                        }
+                      }
+                      final sorted = tags.toList()..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+                      if (sorted.isEmpty) return const SizedBox.shrink();
+
+                      return SizedBox(
+                        height: 38,
+                        child: ListView.separated(
+                          scrollDirection: Axis.horizontal,
+                          itemCount: sorted.length + 1,
+                          separatorBuilder: (context, index) => const SizedBox(width: 8),
+                          itemBuilder: (context, i) {
+                            if (i == 0) {
+                              final selected = _tagFilter == null;
+                              return ChoiceChip(
+                                label: const Text('All'),
+                                selected: selected,
+                                onSelected: (_) => setState(() => _tagFilter = null),
+                                selectedColor: AppTheme.primary.withValues(alpha: 0.14),
+                                labelStyle: TextStyle(
+                                  color: selected ? AppTheme.primary : AppTheme.textSecondary,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                                side: BorderSide(
+                                  color: selected
+                                      ? AppTheme.primary.withValues(alpha: 0.6)
+                                      : AppTheme.borderColor.withValues(alpha: 0.35),
+                                ),
+                                backgroundColor: Colors.transparent,
+                              );
+                            }
+                            final tag = sorted[i - 1];
+                            final selected = _tagFilter?.toLowerCase() == tag.toLowerCase();
+                            return ChoiceChip(
+                              label: Text(tag),
+                              selected: selected,
+                              onSelected: (_) => setState(() => _tagFilter = selected ? null : tag),
+                              selectedColor: AppTheme.primary.withValues(alpha: 0.14),
+                              labelStyle: TextStyle(
+                                color: selected ? AppTheme.primary : AppTheme.textSecondary,
+                                fontWeight: FontWeight.w800,
+                              ),
+                              side: BorderSide(
+                                color: selected
+                                    ? AppTheme.primary.withValues(alpha: 0.6)
+                                    : AppTheme.borderColor.withValues(alpha: 0.35),
+                              ),
+                              backgroundColor: Colors.transparent,
+                            );
+                          },
+                        ),
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 10),
                   Row(
                     children: [
                       Switch(
-                        value: showArchived,
-                        onChanged: onShowArchivedChanged,
+                        value: widget.showArchived,
+                        onChanged: widget.onShowArchivedChanged,
                         activeThumbColor: AppTheme.primary,
                       ),
                       const SizedBox(width: 8),
                       const Text('Show archived', style: TextStyle(color: AppTheme.textSecondary)),
                       const Spacer(),
+                      Text(
+                        '${habits.where((h) => h.isCompletedForDayKey(key)).length}/${habits.length} complete',
+                        style: TextStyle(color: AppTheme.textSecondary.withValues(alpha: 0.95), fontWeight: FontWeight.w800),
+                      ),
+                      const SizedBox(width: 10),
                       TextButton.icon(
-                        onPressed: () => onDayChanged(DateTime.now()),
+                        onPressed: () => widget.onDayChanged(DateTime.now()),
                         icon: const Icon(LucideIcons.rotateCcw, size: 16, color: AppTheme.textSecondary),
                         label: const Text('Today', style: TextStyle(color: AppTheme.textSecondary)),
                       ),
@@ -811,7 +1216,7 @@ class _HabitTrackerTab extends ConsumerWidget {
                     ),
                     const SizedBox(height: 12),
                     ElevatedButton.icon(
-                      onPressed: addHabitDialog,
+                      onPressed: widget.addHabitDialog,
                       icon: const Icon(LucideIcons.plusCircle, size: 18),
                       label: const Text('Add habit'),
                     ),
@@ -834,11 +1239,31 @@ class _HabitTrackerTab extends ConsumerWidget {
                       title: h.title,
                       archived: h.archived,
                       completed: h.isCompletedForDayKey(key),
-                      subtitle: 'Streak: ${currentStreak(h)}  •  Last 7 days: ${completedLastNDays(h, 7)}/7',
+                      subtitle: 'Streak: ${widget.currentStreak(h)}  •  Last 7 days: ${widget.completedLastNDays(h, 7)}/7',
                       onTap: () => showHabitDetailsPanel(context, habit: h),
+                      bottom: _mini7DayStrip(
+                        habit: h,
+                        endDay: day,
+                        enabled: !h.archived,
+                        onTapDay: (tapDay) {
+                          final tapKey = widget.dayKey(widget.dayStart(tapDay));
+                          if (h.archived || h.isCompletedForDayKey(tapKey)) return;
+                          ref.read(userProvider.notifier).toggleHabitCompletion(h.id, day: tapDay);
+                          if (tapKey == todayKey) {
+                            _showUndoSnackBar(h);
+                          }
+                        },
+                        dayKey: widget.dayKey,
+                        dayStart: widget.dayStart,
+                      ),
                       onToggleComplete: (h.archived || h.isCompletedForDayKey(key))
                           ? null
-                          : () => ref.read(userProvider.notifier).toggleHabitCompletion(h.id, day: day),
+                          : () {
+                              ref.read(userProvider.notifier).toggleHabitCompletion(h.id, day: day);
+                              if (isTodaySelected) {
+                                _showUndoSnackBar(h);
+                              }
+                            },
                       onArchive: h.archived ? null : () => ref.read(userProvider.notifier).archiveHabit(h.id, archived: true),
                       onUnarchive: h.archived ? () => ref.read(userProvider.notifier).archiveHabit(h.id, archived: false) : null,
                       onDelete: () => ref.read(userProvider.notifier).deleteHabit(h.id),

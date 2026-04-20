@@ -1781,6 +1781,107 @@ class UserNotifier extends StateNotifier<UserStats> {
     _syncHabitReminder(habits[idx]);
   }
 
+  /// Undo a habit completion for *today only*, within a short time window.
+  ///
+  /// This intentionally does **not** change the existing one-way semantics of
+  /// [toggleHabitCompletion]. Instead, it provides a separate, explicit escape
+  /// hatch (typically surfaced via a SnackBar).
+  ///
+  /// Returns true if an undo was applied.
+  bool undoHabitCompletionToday(
+    String habitId, {
+    Duration window = const Duration(minutes: 10),
+  }) {
+    final idx = state.habits.indexWhere((h) => h.id == habitId);
+    if (idx < 0) return false;
+
+    final now = DateTime.now();
+    final today = _dayStart(now);
+    final todayKey = _dayKey(today);
+    final nowMs = now.millisecondsSinceEpoch;
+    final windowMs = window.inMilliseconds;
+
+    final habits = List<Habit>.from(state.habits);
+    final h = habits[idx];
+    if (h.completions.isEmpty) return false;
+
+    // Find a completion for today that is recent enough.
+    HabitCompletion? recent;
+    for (final c in h.completions) {
+      if (c.dayKey != todayKey) continue;
+      if ((nowMs - c.completedAtMs) <= windowMs) {
+        // If duplicates exist, pick the most recent.
+        if (recent == null || c.completedAtMs > recent.completedAtMs) {
+          recent = c;
+        }
+      }
+    }
+    if (recent == null) return false;
+
+    final nextCompletions = h.completions.where((c) => c != recent).toList();
+    habits[idx] = h.copyWith(completions: nextCompletions);
+
+    // Roll back doctrine adherence events for this completion.
+    var nextPrinciples = state.principles;
+    var nextPrincipleEvents = state.principleEvents;
+
+    if (state.principles.isNotEmpty && state.principleEvents.isNotEmpty) {
+      final ctx = 'Completed "${h.title}" for $todayKey.';
+
+      bool matchesPrinciple(Principle p) {
+        if (!p.active) return false;
+        if (p.rule.kind != DoctrineService.ruleRequireHabitDaily) return false;
+        final habitIdRule = p.rule.params['habitId']?.toString();
+        final habitTitleRule = p.rule.params['habitTitle']?.toString();
+        final byId = habitIdRule != null && habitIdRule.isNotEmpty && habitIdRule == h.id;
+        final byTitle = habitTitleRule != null &&
+            habitTitleRule.isNotEmpty &&
+            habitTitleRule.toLowerCase() == h.title.toLowerCase();
+        return byId || byTitle;
+      }
+
+      final affected = state.principles.where(matchesPrinciple).map((p) => p.id).toSet();
+      if (affected.isNotEmpty) {
+        final before = state.principleEvents;
+        nextPrincipleEvents = before.where((e) {
+          if (!affected.contains(e.principleId)) return true;
+          if (e.type != 'adherence') return true;
+          if (e.context != ctx) return true;
+
+          // Defensive: only remove the adherence event if it is close to when the
+          // completion happened.
+          if ((nowMs - e.atMs).abs() > (windowMs * 2)) return true;
+          return false;
+        }).toList();
+
+        int? lastAtMsForPrinciple(String principleId) {
+          int? maxAt;
+          for (final e in nextPrincipleEvents) {
+            if (e.principleId != principleId) continue;
+            if (e.atMs <= 0) continue;
+            if (maxAt == null || e.atMs > maxAt) maxAt = e.atMs;
+          }
+          return maxAt;
+        }
+
+        nextPrinciples = state.principles.map((p) {
+          if (!affected.contains(p.id)) return p;
+          final last = lastAtMsForPrinciple(p.id);
+          return p.copyWith(lastTriggeredAtMs: last);
+        }).toList();
+      }
+    }
+
+    state = state.copyWith(
+      habits: habits,
+      principles: nextPrinciples,
+      principleEvents: nextPrincipleEvents,
+    );
+    _saveUserStats();
+    _syncHabitReminder(habits[idx]);
+    return true;
+  }
+
   void archiveHabit(String habitId, {required bool archived}) {
     final idx = state.habits.indexWhere((h) => h.id == habitId);
     if (idx < 0) return;

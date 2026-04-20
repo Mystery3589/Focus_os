@@ -6,10 +6,17 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:focus_flutter/shared/models/habit.dart';
+import 'package:focus_flutter/shared/models/principle.dart';
+import 'package:focus_flutter/shared/models/principle_event.dart';
+import 'package:focus_flutter/shared/models/principle_rule.dart';
 import 'package:focus_flutter/shared/providers/user_provider.dart';
+import 'package:focus_flutter/shared/services/doctrine_service.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  DateTime dayStart(DateTime d) => DateTime(d.year, d.month, d.day);
+  int dayKey(DateTime d) => d.year * 10000 + d.month * 100 + d.day;
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
@@ -201,5 +208,130 @@ void main() {
 
     notifier.setHabitReminder(habitId, remind: false);
     expect(container.read(userProvider).habits.single.remind, isFalse);
+  });
+
+  test('undoHabitCompletionToday undoes recent completion and rolls back doctrine adherence', () {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+
+    final notifier = container.read(userProvider.notifier);
+
+    notifier.addHabit('Undo test');
+    final habit = container.read(userProvider).habits.single;
+
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final p = Principle(
+      id: 'p1',
+      title: 'Require habit daily',
+      notes: null,
+      strictness: 3,
+      active: true,
+      createdAtMs: nowMs,
+      rule: PrincipleRule(
+        kind: DoctrineService.ruleRequireHabitDaily,
+        params: {'habitId': habit.id},
+      ),
+      lastTriggeredAtMs: null,
+      lastNotifiedAtMs: null,
+    );
+
+    notifier.state = notifier.state.copyWith(principles: [p], principleEvents: const []);
+
+    final today = dayStart(DateTime.now());
+    final todayKey = dayKey(today);
+
+    notifier.toggleHabitCompletion(habit.id, day: today);
+
+    final afterDone = container.read(userProvider);
+    final hDone = afterDone.habits.single;
+    expect(hDone.isCompletedForDayKey(todayKey), isTrue);
+    expect(afterDone.principleEvents.where((e) => e.type == 'adherence').length, 1);
+    expect(afterDone.principles.single.lastTriggeredAtMs, isNotNull);
+
+    final ok = notifier.undoHabitCompletionToday(habit.id, window: const Duration(minutes: 10));
+    expect(ok, isTrue);
+
+    final afterUndo = container.read(userProvider);
+    final hUndo = afterUndo.habits.single;
+    expect(hUndo.isCompletedForDayKey(todayKey), isFalse);
+    expect(afterUndo.principleEvents.where((e) => e.type == 'adherence').length, 0);
+    expect(afterUndo.principles.single.lastTriggeredAtMs, isNull);
+  });
+
+  test('undoHabitCompletionToday fails when completion is older than the undo window', () {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+
+    final notifier = container.read(userProvider.notifier);
+    notifier.addHabit('Old completion');
+    final habit = container.read(userProvider).habits.single;
+
+    final today = dayStart(DateTime.now());
+    final todayKey = dayKey(today);
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final oldMs = nowMs - const Duration(minutes: 11).inMilliseconds;
+
+    final h2 = habit.copyWith(
+      completions: [HabitCompletion(dayKey: todayKey, completedAtMs: oldMs)],
+    );
+
+    final p = Principle(
+      id: 'p2',
+      title: 'Require habit daily',
+      notes: null,
+      strictness: 3,
+      active: true,
+      createdAtMs: nowMs,
+      rule: PrincipleRule(
+        kind: DoctrineService.ruleRequireHabitDaily,
+        params: {'habitId': habit.id},
+      ),
+      lastTriggeredAtMs: oldMs,
+      lastNotifiedAtMs: null,
+    );
+
+    notifier.state = notifier.state.copyWith(
+      habits: [h2],
+      principles: [p],
+      principleEvents: [
+        PrincipleEvent(
+          id: 'e1',
+          principleId: p.id,
+          type: 'adherence',
+          atMs: oldMs,
+          context: 'Completed "${habit.title}" for $todayKey.',
+          confidence: 1.0,
+        ),
+      ],
+    );
+
+    final ok = notifier.undoHabitCompletionToday(habit.id, window: const Duration(minutes: 10));
+    expect(ok, isFalse);
+
+    final after = container.read(userProvider);
+    expect(after.habits.single.isCompletedForDayKey(todayKey), isTrue);
+    expect(after.principleEvents, hasLength(1));
+    expect(after.principles.single.lastTriggeredAtMs, oldMs);
+  });
+
+  test('undoHabitCompletionToday does not undo non-today completions', () {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+
+    final notifier = container.read(userProvider.notifier);
+    notifier.addHabit('Yesterday completion');
+    final habit = container.read(userProvider).habits.single;
+
+    final today = dayStart(DateTime.now());
+    final yesterday = today.subtract(const Duration(days: 1));
+    final yesterdayKey = dayKey(yesterday);
+
+    notifier.toggleHabitCompletion(habit.id, day: yesterday);
+    expect(container.read(userProvider).habits.single.isCompletedForDayKey(yesterdayKey), isTrue);
+
+    final ok = notifier.undoHabitCompletionToday(habit.id, window: const Duration(minutes: 10));
+    expect(ok, isFalse);
+
+    expect(container.read(userProvider).habits.single.isCompletedForDayKey(yesterdayKey), isTrue);
   });
 }

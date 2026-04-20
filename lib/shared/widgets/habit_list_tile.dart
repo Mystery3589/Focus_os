@@ -10,6 +10,9 @@ class HabitListTile extends StatelessWidget {
   final bool completed;
   final String subtitle;
 
+  /// Optional extra content rendered below [subtitle].
+  final Widget? bottom;
+
   final VoidCallback? onTap;
 
   final VoidCallback? onToggleComplete;
@@ -23,6 +26,7 @@ class HabitListTile extends StatelessWidget {
     required this.archived,
     required this.completed,
     required this.subtitle,
+    this.bottom,
     this.onTap,
     required this.onToggleComplete,
     required this.onArchive,
@@ -96,6 +100,13 @@ class HabitListTile extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(color: AppTheme.textSecondary.withValues(alpha: 0.95), fontSize: compact ? 11.5 : 12),
                   ),
+                  if (bottom != null) ...[
+                    SizedBox(height: compact ? 8 : 10),
+                    DefaultTextStyle.merge(
+                      style: TextStyle(color: AppTheme.textSecondary.withValues(alpha: 0.95), fontSize: compact ? 11.0 : 12.0),
+                      child: bottom!,
+                    ),
+                  ],
                 ],
               ),
             ),
