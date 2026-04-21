@@ -7,6 +7,7 @@ import 'package:lucide_icons/lucide_icons.dart';
 
 import '../../config/theme.dart';
 import '../../shared/services/runtime_env_service.dart';
+import '../../shared/widgets/app_toast.dart';
 import '../../shared/widgets/cyber_card.dart';
 import '../../shared/widgets/page_entrance.dart';
 import '../../shared/widgets/premium_skeleton.dart';
@@ -102,9 +103,7 @@ class _RuntimeEnvEditorScreenState extends State<RuntimeEnvEditorScreen> {
     try {
       await RuntimeEnvService.instance.saveRaw(_controller.text);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Saved runtime env.')),
-      );
+      AppToast.show(context, message: 'Saved runtime env.');
     } catch (e) {
       _error = e.toString();
     } finally {

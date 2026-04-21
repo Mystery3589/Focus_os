@@ -12,12 +12,28 @@ This repo supports **desktop Google Drive OAuth** on Windows/Linux via `--dart-d
 Copy-Item .env.example .env
 ```
 
-2. Edit `.env` and set:
+2. If you need secrets (OAuth secret / API tokens), copy the secrets template for reference:
+
+```powershell
+Get-Content .env.secrets.example
+```
+
+…then paste those keys into your local `.env` and fill in real values.
+
+> Runtime overrides: the app also supports an in-app Runtime env editor (Settings → Runtime env).
+> Those values win over build-time `.env` values.
+
+3. Edit `.env` and set:
 
 - `GOOGLE_OAUTH_DESKTOP_CLIENT_ID`
 - `GOOGLE_OAUTH_DESKTOP_CLIENT_SECRET`
 
-3. Fetch dependencies:
+Optional (Finance FX auto-fetch):
+
+- `FINANCE_FX_PROVIDER`
+- `FINANCE_FX_API_KEY`
+
+4. Fetch dependencies:
 
 ```powershell
 flutter pub get

@@ -3,7 +3,7 @@ import 'dart:collection';
 
 import 'package:http/http.dart' as http;
 
-import 'runtime_env_service.dart';
+import '../../config/app_env.dart';
 
 /// Lightweight mentor/coach text generator.
 ///
@@ -31,9 +31,9 @@ class MentorAiService {
     if (q.isEmpty) return '';
 
     // Cache key includes provider + model so switching models/providers doesn't serve stale results.
-    final provider = (RuntimeEnvService.instance.get('AI_PROVIDER') ?? 'local').trim().toLowerCase();
-    final token = (RuntimeEnvService.instance.get('HF_API_TOKEN') ?? '').trim();
-    final model = (RuntimeEnvService.instance.get('HF_TEXT_MODEL') ?? 'google/flan-t5-base').trim();
+    final provider = AppEnv.mentorAiProvider;
+    final token = AppEnv.hfApiToken;
+    final model = AppEnv.hfTextModel;
     final cacheKey = provider == 'hf' && token.isNotEmpty
         ? 'hf|$model|$q|$c'
         : 'local|$q|$c';
@@ -54,8 +54,7 @@ class MentorAiService {
       _writeCache(cacheKey, out);
       return out;
     }
-    final timeoutMsRaw = (RuntimeEnvService.instance.get('HF_TEXT_TIMEOUT_MS') ?? '').trim();
-    final timeoutMs = int.tryParse(timeoutMsRaw) ?? 12000;
+    final timeoutMs = AppEnv.hfTextTimeoutMs;
 
     final prompt = _buildPrompt(question: q, context: c);
 

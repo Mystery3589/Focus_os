@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import '../models/wellbeing_state.dart';
-import 'runtime_env_service.dart';
+import '../../config/app_env.dart';
 
 /// Updates the user's Body/Mind scores.
 ///
@@ -30,13 +30,13 @@ class WellbeingAiService {
   }) async {
     final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
 
-    final provider = (RuntimeEnvService.instance.get('WELLBEING_AI_PROVIDER') ?? 'hf').trim().toLowerCase();
+    final provider = AppEnv.wellbeingAiProvider;
     if (provider == 'local') {
       final next = _updateLocal(current: current, signal: signal, nowMs: now);
       return next.copyWith(lastAiError: null);
     }
 
-    final token = (RuntimeEnvService.instance.get('HF_API_TOKEN') ?? '').trim();
+    final token = AppEnv.hfApiToken;
     if (token.isEmpty) {
       return current.copyWith(
         lastScoredAtMs: now,
@@ -46,9 +46,8 @@ class WellbeingAiService {
       );
     }
 
-    final model = (RuntimeEnvService.instance.get('HF_WELLBEING_MODEL') ?? 'google/flan-t5-base').trim();
-    final timeoutMsRaw = (RuntimeEnvService.instance.get('HF_WELLBEING_TIMEOUT_MS') ?? '').trim();
-    final timeoutMs = int.tryParse(timeoutMsRaw) ?? 12000;
+    final model = AppEnv.hfWellbeingModel;
+    final timeoutMs = AppEnv.hfWellbeingTimeoutMs;
 
     final payload = {
       'current': current.toJson(),

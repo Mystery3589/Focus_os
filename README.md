@@ -46,6 +46,15 @@ Google sign-in on Windows/Linux uses a **desktop OAuth** flow (browser-based) an
 - Then run:
 	- `flutter run --dart-define-from-file=.env`
 
+##### `.env` templates (recommended)
+
+This repo includes templates to make setup easier while keeping secrets out of git:
+
+- Copy `.env.example` → `.env` (safe/public-ish config)
+- Use `.env.secrets.example` as a reference for which **secret** keys you may need (do **not** commit real secrets)
+
+The real `.env` is gitignored.
+
 #### Windows (Gradle) note
 
 If your repo is on a different drive than your Pub cache (e.g. repo on `D:` but Pub cache on `C:`), some Android Gradle unit-test tasks can fail due to "different roots" path relativization.

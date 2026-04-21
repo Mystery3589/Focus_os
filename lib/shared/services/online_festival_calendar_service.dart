@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../config/app_env.dart';
+
 class OnlineFestivalInstance {
   final DateTime localDay;
   final String title;
@@ -338,7 +340,7 @@ class OnlineFestivalCalendarService {
   bool _isTestMode() {
     // Flutter sets this compile-time environment constant for `flutter test`.
     // Do NOT use asserts to detect tests; asserts are enabled in debug runs too.
-    return const bool.fromEnvironment('FLUTTER_TEST');
+    return AppEnv.isFlutterTest;
   }
 
   Future<String?> getIcsUrl() async {

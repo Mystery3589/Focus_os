@@ -2,7 +2,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
-import 'runtime_env_service.dart';
+import '../../config/app_env.dart';
 
 class MissionDescriptionAiService {
   /// Enhances a mission description.
@@ -29,19 +29,18 @@ class MissionDescriptionAiService {
       return '';
     }
 
-    final provider = (RuntimeEnvService.instance.get('MISSION_AI_PROVIDER') ?? 'local').trim().toLowerCase();
+    final provider = AppEnv.missionAiProvider;
     if (provider != 'hf') {
       return _enhanceLocal(title: t, description: d, expectedMinutes: expectedMinutes);
     }
 
-    final token = (RuntimeEnvService.instance.get('HF_API_TOKEN') ?? '').trim();
+    final token = AppEnv.hfApiToken;
     if (token.isEmpty) {
       return _enhanceLocal(title: t, description: d, expectedMinutes: expectedMinutes);
     }
 
-    final model = (RuntimeEnvService.instance.get('HF_MISSION_ENHANCER_MODEL') ?? 'allenai/led-base-16384').trim();
-    final timeoutMsRaw = (RuntimeEnvService.instance.get('HF_MISSION_ENHANCER_TIMEOUT_MS') ?? '').trim();
-    final timeoutMs = int.tryParse(timeoutMsRaw) ?? 12000;
+    final model = AppEnv.hfMissionEnhancerModel;
+    final timeoutMs = AppEnv.hfMissionEnhancerTimeoutMs;
 
     final prompt = _buildPrompt(title: t, description: d, expectedMinutes: expectedMinutes);
 

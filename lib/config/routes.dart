@@ -25,6 +25,7 @@ import '../features/doctrine/doctrine_screen.dart';
 import '../features/notes/notes_screen.dart';
 import '../features/diary/diary_screen.dart';
 import '../features/achievements/achievements_screen.dart';
+import '../features/finance/finance_screen.dart';
 import '../shared/widgets/app_shell.dart';
 
 CustomTransitionPage<void> _fadeSlidePage(GoRouterState state, Widget child) {
@@ -131,6 +132,10 @@ final router = GoRouter(
         GoRoute(
           path: '/calendar',
           pageBuilder: (context, state) => _fadeSlidePage(state, const CalendarScreen()),
+        ),
+        GoRoute(
+          path: '/finance',
+          pageBuilder: (context, state) => _fadeSlidePage(state, const FinanceScreen()),
         ),
         GoRoute(
           path: '/habits',

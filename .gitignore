@@ -36,6 +36,8 @@ migrate_working_dir/
 # Environment variables (secrets)
 .env
 .env.*
+!.env.example
+!.env.secrets.example
 
 # Symbolication related
 app.*.symbols

@@ -13,7 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'drive_desktop_oauth.dart';
 import 'backup_crypto_service.dart';
 import 'backup_metadata_service.dart';
-import 'runtime_env_service.dart';
+import '../../config/app_env.dart';
 
 class DriveSyncStatus {
   final bool isSignedIn;
@@ -115,16 +115,11 @@ class DriveSyncService {
   // Provide these at build/run time, e.g. via:
   // flutter run --dart-define=GOOGLE_OAUTH_DESKTOP_CLIENT_ID=... --dart-define=GOOGLE_OAUTH_DESKTOP_CLIENT_SECRET=...
   static String get _desktopClientIdValue {
-    // Runtime override first (editable from Settings → Runtime env).
-    final runtime = RuntimeEnvService.instance.get('GOOGLE_OAUTH_DESKTOP_CLIENT_ID');
-    if (runtime != null && runtime.trim().isNotEmpty) return runtime;
-    return const String.fromEnvironment('GOOGLE_OAUTH_DESKTOP_CLIENT_ID');
+    return AppEnv.googleOAuthDesktopClientId;
   }
 
   static String get _desktopClientSecretValue {
-    final runtime = RuntimeEnvService.instance.get('GOOGLE_OAUTH_DESKTOP_CLIENT_SECRET');
-    if (runtime != null && runtime.trim().isNotEmpty) return runtime;
-    return const String.fromEnvironment('GOOGLE_OAUTH_DESKTOP_CLIENT_SECRET');
+    return AppEnv.googleOAuthDesktopClientSecret;
   }
 
   final GoogleSignIn _googleSignIn = GoogleSignIn(
