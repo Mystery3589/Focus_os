@@ -11,7 +11,9 @@ import '../services/local_backup_service.dart';
 import '../services/mission_description_ai_service.dart';
 
 import 'hairline_gradient_divider.dart';
+import 'app_toast.dart';
 import 'premium_chip.dart';
+import 'body_mission_dialog.dart';
 
 int _baseXpPerMinute(String difficulty) {
   switch (difficulty.toUpperCase()) {
@@ -64,6 +66,22 @@ Future<void> showMissionDialog(
     try {
       parentQuest = ref.read(userProvider).quests.firstWhere((q) => q.id == effectiveParentId);
     } catch (_) {}
+  }
+
+  final effectiveDomain = quest?.domain ?? parentQuest?.domain ?? presetDomain;
+  if (effectiveDomain == 'body') {
+    await showBodyMissionDialog(
+      context,
+      ref,
+      quest: quest,
+      presetSkillId: presetSkillId,
+      parentQuestId: parentQuestId,
+      presetTitle: presetTitle,
+      presetDescription: presetDescription,
+      presetStartDateMs: presetStartDateMs,
+      presetDueDateMs: presetDueDateMs,
+    );
+    return;
   }
 
   final titleController = TextEditingController(text: quest?.title ?? (presetTitle ?? ''));
@@ -136,6 +154,46 @@ Future<void> showMissionDialog(
 
         final isValid = titleError == null && expectedError == null && dateError == null;
         final previewXp = (!useExpectedLength || expectedMinutes <= 0) ? 0 : _estimateXp(difficulty, expectedMinutes);
+
+        void switchToBodyDialog() {
+          // Capture current in-progress values before closing.
+          final capturedTitle = titleController.text;
+          final capturedDesc = descController.text;
+          final capturedSkillId = selectedSkillId;
+          final capturedParentId = effectiveParentId;
+          final capturedStartMs = startDate?.millisecondsSinceEpoch;
+          final capturedDueMs = dueDate?.millisecondsSinceEpoch;
+          final capturedDifficulty = difficulty;
+          final capturedPriority = priority;
+          final capturedFrequency = frequency;
+          final capturedUseExpected = useExpectedLength;
+          final capturedExpectedMinutes = expectedMinutes;
+
+          Navigator.pop(context);
+
+          // Open after this dialog is dismissed so it isn't hidden behind the modal barrier.
+          Future.delayed(Duration.zero, () {
+            if (!rootContext.mounted) return;
+            unawaited(
+              showBodyMissionDialog(
+                rootContext,
+                ref,
+                quest: quest,
+                presetSkillId: capturedSkillId,
+                parentQuestId: capturedParentId,
+                presetTitle: capturedTitle,
+                presetDescription: capturedDesc,
+                presetDifficulty: capturedDifficulty,
+                presetPriority: capturedPriority,
+                presetFrequency: capturedFrequency,
+                presetUseExpectedLength: capturedUseExpected,
+                presetExpectedMinutes: capturedUseExpected ? capturedExpectedMinutes : null,
+                presetStartDateMs: capturedStartMs,
+                presetDueDateMs: capturedDueMs,
+              ),
+            );
+          });
+        }
 
         Widget sectionLabel(String text) {
           return Padding(
@@ -435,7 +493,10 @@ Future<void> showMissionDialog(
                                   PremiumChoiceChip(
                                     selected: selectedDomain == 'body',
                                     label: 'Body',
-                                    onSelected: (_) => setState(() => selectedDomain = 'body'),
+                                    onSelected: (_) {
+                                      // Switching to Body uses a dedicated dialog layout.
+                                      switchToBodyDialog();
+                                    },
                                   ),
                                   PremiumChoiceChip(
                                     selected: selectedDomain == 'mind',
@@ -747,21 +808,16 @@ Future<void> showMissionDialog(
                                     ));
 
                                     // Show after the dialog closes so it doesn't sit behind the modal barrier.
-                                    final messenger = ScaffoldMessenger.maybeOf(rootContext);
-                                    if (messenger == null) return;
                                     Future.delayed(Duration.zero, () {
-                                      messenger.hideCurrentSnackBar();
-                                      messenger.showSnackBar(
-                                        SnackBar(
-                                          content: const Text('Mission unlinked from skill.'),
-                                          duration: const Duration(seconds: 8),
-                                          action: SnackBarAction(
-                                            label: 'Undo',
-                                            onPressed: () {
-                                              unawaited(ref.read(userProvider.notifier).importUserStatsJson(localBefore));
-                                            },
-                                          ),
-                                        ),
+                                      if (!rootContext.mounted) return;
+                                      AppToast.show(
+                                        rootContext,
+                                        message: 'Mission unlinked from skill.',
+                                        actionLabel: 'Undo',
+                                        onAction: () {
+                                          unawaited(ref.read(userProvider.notifier).importUserStatsJson(localBefore));
+                                        },
+                                        duration: const Duration(seconds: 8),
                                       );
                                     });
                                   }
@@ -776,7 +832,9 @@ Future<void> showMissionDialog(
                                           priority: priority,
                                           progress: 0,
                                           completed: false,
-                                          active: false,
+                                          // New missions should show up immediately on the Missions screen.
+                                          // The Active tab filters out inactive missions.
+                                          active: true,
                                           createdAt: DateTime.now().millisecondsSinceEpoch,
                                           expReward: expReward,
                                           statPointsReward: 0,

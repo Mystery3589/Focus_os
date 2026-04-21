@@ -9,7 +9,10 @@ import 'quest_sorting_service.dart';
 /// Stored in [SharedPreferences] so each device can keep its own layout/view
 /// configuration without affecting cloud sync.
 class QuestsViewPrefs {
-  static const String prefsKey = 'quests_view_prefs_v1';
+  // v2 defaults the Missions screen to "All" and allows migration from older
+  // persisted view prefs.
+  static const String prefsKey = 'quests_view_prefs_v2';
+  static const String _legacyPrefsKeyV1 = 'quests_view_prefs_v1';
 
   final List<QuestSortRule> sortRules;
   final String domainView; // body | mind | all
@@ -151,20 +154,37 @@ class QuestsViewPrefs {
 
   static Future<QuestsViewPrefs> load() async {
     final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(prefsKey);
-    if (raw == null || raw.trim().isEmpty) return QuestsViewPrefs.defaults();
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is Map<String, dynamic>) {
-        return QuestsViewPrefs.fromJson(decoded);
+
+    QuestsViewPrefs? tryParse(String? raw) {
+      if (raw == null || raw.trim().isEmpty) return null;
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map<String, dynamic>) {
+          return QuestsViewPrefs.fromJson(decoded);
+        }
+        if (decoded is Map) {
+          return QuestsViewPrefs.fromJson(decoded.cast<String, dynamic>());
+        }
+        return null;
+      } catch (_) {
+        return null;
       }
-      if (decoded is Map) {
-        return QuestsViewPrefs.fromJson(decoded.cast<String, dynamic>());
-      }
-      return QuestsViewPrefs.defaults();
-    } catch (_) {
-      return QuestsViewPrefs.defaults();
     }
+
+    // Prefer current version.
+    final current = tryParse(prefs.getString(prefsKey));
+    if (current != null) return current;
+
+    // Migrate legacy v1 prefs once, but ensure the default domain is "all"
+    // (older versions could get stuck on "body").
+    final legacy = tryParse(prefs.getString(_legacyPrefsKeyV1));
+    if (legacy != null) {
+      final migrated = legacy.copyWith(domainView: 'all');
+      await save(migrated);
+      return migrated;
+    }
+
+    return QuestsViewPrefs.defaults();
   }
 
   static Future<void> save(QuestsViewPrefs prefsObj) async {
