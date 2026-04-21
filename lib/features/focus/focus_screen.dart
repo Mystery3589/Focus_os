@@ -52,6 +52,11 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
   int _lastAutoBreakCheckAtMs = 0;
   bool _breakDialogOpen = false;
   String _selectedMissionId = "";
+  // Quest/custom id chosen in the UI.
+  // NOTE: Focus sessions themselves are keyed by a session id (often a UUID).
+  // Keep them separate so we never pass a session id into startFocus(), which
+  // expects a quest/custom id.
+  String _selectedSessionId = "";
   bool _setupOpen = true;
   bool _toolsOpen = false;
   final TextEditingController _customSessionController = TextEditingController();
@@ -103,13 +108,16 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
       
       if (widget.initialMissionId != null && widget.initialMissionId!.isNotEmpty) {
         _selectedMissionId = widget.initialMissionId!;
+        _selectedSessionId = '';
         // Auto-start logic could go here if desired, replicating web app behavior
         _checkAutoStart(userStats);
       } else if (userStats.focus.activeSessionId != null) {
+        final activeId = userStats.focus.activeSessionId!;
         final activeSession = userStats.focus.openSessions
             .cast<FocusOpenSession?>()
-            .firstWhere((s) => s?.id == userStats.focus.activeSessionId, orElse: () => null);
-        _selectedMissionId = activeSession?.questId ?? userStats.focus.activeSessionId!;
+            .firstWhere((s) => s?.id == activeId, orElse: () => null);
+        _selectedSessionId = activeId;
+        _selectedMissionId = activeSession?.questId ?? (activeId.startsWith('custom-') ? activeId : '');
       } else if (userStats.quests.isNotEmpty) {
         // Optional: default to first quest or empty
         // _selectedMissionId = userStats.quests.first.id;
@@ -127,13 +135,17 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
      );
      
      if (existingSession == null) {
-        ref.read(userProvider.notifier).startFocus(widget.initialMissionId!);
+        final ok = ref.read(userProvider.notifier).startFocus(widget.initialMissionId!);
+        if (!ok) return;
+        final activeId = ref.read(userProvider).focus.activeSessionId;
         setState(() {
-           // We'll update selected ID when the provider updates, but we can set it here too
-           _selectedMissionId = widget.initialMissionId!; 
+          _selectedMissionId = widget.initialMissionId!;
+          _selectedSessionId = activeId ?? '';
+          _setupOpen = false;
         });
      } else {
        _selectedMissionId = existingSession.questId;
+       _selectedSessionId = existingSession.id;
      }
   }
 
@@ -636,16 +648,12 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
     if (take) {
       notifier.recordBreakTaken(session.id);
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Break started ($breakMinutes min).')),
-        );
+        AppToast.show(context, message: 'Break started ($breakMinutes min).');
       }
     } else {
       notifier.recordBreakSkipped(session.id);
       if (mounted && bonusXp > 0) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Break skipped.')),
-        );
+        AppToast.show(context, message: 'Break skipped.');
       }
     }
   }
@@ -692,9 +700,7 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
 
     final cleaned = text.trim();
     if (cleaned.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not generate a preflight right now.')),
-      );
+      AppToast.show(context, message: 'Could not generate a preflight right now.');
       return;
     }
 
@@ -738,9 +744,7 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
       final msg = 'AI Preflight — ${quest.title}\n\n$cleaned';
       ref.read(userProvider.notifier).pushAiInboxMessage(msg, read: false, setPending: false);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Preflight sent to AI Inbox.')),
-      );
+      AppToast.show(context, message: 'Preflight sent to AI Inbox.');
     }
   }
 
@@ -762,15 +766,31 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
     // So `_selectedMissionId` usually equals the session ID for quests.
     
     FocusOpenSession? selectedSession;
-    try {
+    // Prefer explicit session id when we have one.
+    if (_selectedSessionId.isNotEmpty) {
+      try {
+        selectedSession = focusState.openSessions.firstWhere((s) => s.id == _selectedSessionId);
+      } catch (_) {
+        selectedSession = null;
+      }
+    }
+
+    // Fallback: custom sessions may use the same id as questId.
+    if (selectedSession == null && _selectedMissionId.isNotEmpty) {
+      try {
         selectedSession = focusState.openSessions.firstWhere((s) => s.id == _selectedMissionId);
-    } catch (_) {}
-    
-    // If selectedMissionId is actually a Quest ID, and we have a session for it, find it
-    if (selectedSession == null) {
-       try {
-         selectedSession = focusState.openSessions.firstWhere((s) => s.questId == _selectedMissionId);
-       } catch (_) {}
+      } catch (_) {
+        selectedSession = null;
+      }
+    }
+
+    // Fallback: find by quest id.
+    if (selectedSession == null && _selectedMissionId.isNotEmpty) {
+      try {
+        selectedSession = focusState.openSessions.firstWhere((s) => s.questId == _selectedMissionId);
+      } catch (_) {
+        selectedSession = null;
+      }
     }
 
     final ActiveFocusSessionSyncState? remoteForSelected =
@@ -1516,9 +1536,7 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
         if (saved == null || saved.trim().isEmpty) return;
         setWhiteNoise(wn.copyWith(customPath: saved));
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Custom white noise saved to app storage.')),
-        );
+        AppToast.show(context, message: 'Custom white noise saved to app storage.');
       } catch (_) {
         // Non-fatal.
       }
@@ -1913,6 +1931,7 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
                onChanged: disabled ? null : (val) {
                  setState(() {
                    _selectedMissionId = val ?? "";
+                   _selectedSessionId = '';
                  });
                },
              ),
@@ -2119,6 +2138,7 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
                        final log = ref.read(userProvider.notifier).completeMission(session!.id, elapsed);
                        setState(() {
                          _selectedMissionId = "";
+                         _selectedSessionId = "";
                          _customSessionController.clear();
                        });
                        if (log != null) {
@@ -2203,6 +2223,7 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
                      }
                      setState(() {
                        _selectedMissionId = "";
+                       _selectedSessionId = "";
                        _customSessionController.clear();
                      });
                    },
@@ -2295,15 +2316,25 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
     void startSelectedOrCustom() {
       if (_selectedMissionId.isNotEmpty) {
         unawaited(HapticsService.playStart(enabled: hapticsEnabled));
-        ref.read(userProvider.notifier).startFocus(_selectedMissionId);
+        final ok = ref.read(userProvider.notifier).startFocus(_selectedMissionId);
+        if (!ok) return;
+        final activeId = ref.read(userProvider).focus.activeSessionId;
+        setState(() {
+          _selectedSessionId = activeId ?? '';
+          _setupOpen = false;
+        });
         return;
       }
       if (_customSessionController.text.isNotEmpty) {
         final customId = "custom-${const Uuid().v4()}";
         unawaited(HapticsService.playStart(enabled: hapticsEnabled));
-        ref.read(userProvider.notifier).startFocus(customId, heading: _customSessionController.text);
+        final ok = ref.read(userProvider.notifier).startFocus(customId, heading: _customSessionController.text);
+        if (!ok) return;
+        final activeId = ref.read(userProvider).focus.activeSessionId;
         setState(() {
           _selectedMissionId = customId;
+          _selectedSessionId = (activeId != null && activeId.isNotEmpty) ? activeId : customId;
+          _setupOpen = false;
         });
       }
     }
@@ -2349,14 +2380,13 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
                   final success = ref.read(userProvider.notifier).completeQuestWithoutStarting(_selectedMissionId);
                   if (!success) {
                     if (!mounted) return;
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Can\'t complete while this mission is running/paused.')),
-                    );
+                    AppToast.show(context, message: 'Can\'t complete while this mission is running/paused.');
                     return;
                   }
 
                   setState(() {
                     _selectedMissionId = "";
+                         _selectedSessionId = "";
                     _customSessionController.clear();
                   });
                 },
@@ -2565,6 +2595,7 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
 
     setState(() {
       _selectedMissionId = "";
+      _selectedSessionId = "";
       _customSessionController.clear();
     });
 
@@ -2579,6 +2610,7 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
             );
         setState(() {
           _selectedMissionId = before.questId;
+          _selectedSessionId = before.id;
         });
       },
       duration: const Duration(seconds: 8),
