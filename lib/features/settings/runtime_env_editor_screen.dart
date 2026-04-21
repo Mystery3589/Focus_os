@@ -22,6 +22,37 @@ class RuntimeEnvEditorScreen extends StatefulWidget {
 class _RuntimeEnvEditorScreenState extends State<RuntimeEnvEditorScreen> {
   final _controller = TextEditingController();
 
+  static const List<String> _publicKeys = <String>[
+    // Google Drive OAuth (desktop)
+    'GOOGLE_OAUTH_DESKTOP_CLIENT_ID',
+
+    // Finance
+    'FINANCE_FX_PROVIDER',
+
+    // AI (optional)
+    'AI_PROVIDER',
+    'HF_TEXT_MODEL',
+    'HF_TEXT_TIMEOUT_MS',
+    'MISSION_AI_PROVIDER',
+    'HF_MISSION_ENHANCER_MODEL',
+    'HF_MISSION_ENHANCER_TIMEOUT_MS',
+    'WELLBEING_AI_PROVIDER',
+    'HF_WELLBEING_MODEL',
+    'HF_WELLBEING_TIMEOUT_MS',
+    'HABIT_DOMAIN_AI_PROVIDER',
+  ];
+
+  static const List<String> _secretKeys = <String>[
+    // Google Drive OAuth (desktop)
+    'GOOGLE_OAUTH_DESKTOP_CLIENT_SECRET',
+
+    // Hugging Face
+    'HF_API_TOKEN',
+
+    // Finance
+    'FINANCE_FX_API_KEY',
+  ];
+
   bool _loading = true;
   bool _saving = false;
   String? _path;
@@ -113,8 +144,72 @@ class _RuntimeEnvEditorScreenState extends State<RuntimeEnvEditorScreen> {
     }
   }
 
+  bool _hasAnySecretKeysInEditor() {
+    final raw = _controller.text;
+    if (raw.trim().isEmpty) return false;
+    for (final key in _secretKeys) {
+      // Cheap check is enough; raw editor is plain text.
+      if (raw.contains('$key=')) return true;
+    }
+    return false;
+  }
+
+  void _removeKeysFromEditor(Set<String> keysToRemove) {
+    final lines = _controller.text.split(RegExp(r'\r?\n'));
+    final out = <String>[];
+
+    for (final line in lines) {
+      final trimmed = line.trim();
+      if (trimmed.isEmpty || trimmed.startsWith('#')) {
+        out.add(line);
+        continue;
+      }
+
+      final exportPrefix = trimmed.startsWith('export ');
+      final candidate = exportPrefix ? trimmed.substring('export '.length).trimLeft() : trimmed;
+      final eq = candidate.indexOf('=');
+      if (eq <= 0) {
+        out.add(line);
+        continue;
+      }
+
+      final key = candidate.substring(0, eq).trim();
+      if (keysToRemove.contains(key)) {
+        // Drop this line.
+        continue;
+      }
+      out.add(line);
+    }
+
+    // Preserve trailing newline behavior (TextField is fine either way).
+    _controller.text = out.join('\n');
+    setState(() {});
+  }
+
+  void _appendMissingPublicKeys() {
+    final existing = RuntimeEnvService.instance.values.keys.toSet();
+    final missing = _publicKeys.where((k) => !existing.contains(k)).toList(growable: false);
+    if (missing.isEmpty) {
+      AppToast.show(context, message: 'Public keys already present.');
+      return;
+    }
+
+    final buf = StringBuffer(_controller.text);
+    if (!buf.toString().endsWith('\n')) buf.writeln();
+    buf.writeln('# --- Public keys (added) ---');
+    for (final k in missing) {
+      buf.writeln('$k=');
+    }
+    buf.writeln();
+    _controller.text = buf.toString();
+    setState(() {});
+    AppToast.show(context, message: 'Added ${missing.length} public key${missing.length == 1 ? '' : 's'} (blank).');
+  }
+
   @override
   Widget build(BuildContext context) {
+    final hasSecrets = !_loading && _hasAnySecretKeysInEditor();
+
     return Scaffold(
       appBar: AppBar(
         backgroundColor: Colors.transparent,
@@ -157,7 +252,8 @@ class _RuntimeEnvEditorScreenState extends State<RuntimeEnvEditorScreen> {
                     const Text(
                       'This is an app-owned `.env` file stored in the app data directory. '
                       'It works on Android and Windows without rebuilding.\n\n'
-                      'Security note: anything you put here is stored as plain text in app storage.',
+                      'Security note: anything you put here is stored as plain text in app storage. '
+                      'Avoid storing secrets here when possible.',
                       style: TextStyle(color: AppTheme.textSecondary, fontSize: 12, height: 1.25),
                     ),
                     const SizedBox(height: 10),
@@ -176,6 +272,44 @@ class _RuntimeEnvEditorScreenState extends State<RuntimeEnvEditorScreen> {
                   ],
                 ),
               ),
+
+              if (hasSecrets) ...[
+                const SizedBox(height: 12),
+                CyberCard(
+                  padding: AppTheme.cardPaddingStandard,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const Text(
+                        'Secrets detected in runtime env',
+                        style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.w900),
+                      ),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'This file is stored in plain text in app storage. Consider removing secrets from here and using safer options (like build-time defines) when possible.',
+                        style: TextStyle(color: AppTheme.textSecondary, fontSize: 12, height: 1.25),
+                      ),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 10,
+                        children: [
+                          OutlinedButton.icon(
+                            onPressed: () => _removeKeysFromEditor(_secretKeys.toSet()),
+                            icon: const Icon(LucideIcons.trash2, size: 16, color: Colors.redAccent),
+                            label: const Text('Remove secret lines'),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: Colors.redAccent,
+                              side: const BorderSide(color: Colors.redAccent),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+
               const SizedBox(height: 14),
               CyberCard(
                 padding: AppTheme.cardPaddingDense,
@@ -202,15 +336,37 @@ class _RuntimeEnvEditorScreenState extends State<RuntimeEnvEditorScreen> {
               const SizedBox(height: 10),
               CyberCard(
                 padding: AppTheme.cardPaddingStandard,
-                child: const Column(
+                child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Text('Common keys', style: TextStyle(color: AppTheme.primary, fontWeight: FontWeight.w800)),
-                    SizedBox(height: 8),
+                    const Text('Public keys', style: TextStyle(color: AppTheme.primary, fontWeight: FontWeight.w800)),
+                    const SizedBox(height: 8),
                     Text(
-                      'GOOGLE_OAUTH_DESKTOP_CLIENT_ID\n'
-                      'GOOGLE_OAUTH_DESKTOP_CLIENT_SECRET\n',
-                      style: TextStyle(color: AppTheme.textSecondary, fontSize: 12, height: 1.25, fontFamily: 'monospace'),
+                      _publicKeys.join('\n') + '\n',
+                      style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12, height: 1.25, fontFamily: 'monospace'),
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: _loading ? null : _appendMissingPublicKeys,
+                          icon: const Icon(LucideIcons.plus, size: 16),
+                          label: const Text('Insert missing public keys'),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: AppTheme.textSecondary,
+                            side: const BorderSide(color: AppTheme.borderColor),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    const Text('Secret keys (avoid storing here)', style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.w800)),
+                    const SizedBox(height: 8),
+                    Text(
+                      _secretKeys.join('\n') + '\n',
+                      style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12, height: 1.25, fontFamily: 'monospace'),
                     ),
                   ],
                 ),

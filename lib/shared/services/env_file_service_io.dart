@@ -42,9 +42,11 @@ class EnvFileServiceImpl implements EnvFileService {
         '# This file is editable from inside the app (Settings → Runtime env).\n'
         '# Values here are read at runtime on supported platforms.\n'
         '#\n'
+        '# WARNING: This file is stored in plain text in app storage.\n'
+        '# Avoid putting secrets here when possible.\n'
+        '#\n'
         '# Example:\n'
         '# GOOGLE_OAUTH_DESKTOP_CLIENT_ID=...\n'
-        '# GOOGLE_OAUTH_DESKTOP_CLIENT_SECRET=...\n'
         '\n',
       );
       return true;
