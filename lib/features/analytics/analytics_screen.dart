@@ -33,7 +33,10 @@ import '../../shared/widgets/streak_timeline_strip.dart';
 import '../../shared/models/focus_session.dart';
 import '../../shared/models/wellbeing_state.dart';
 import '../../shared/models/habit.dart';
+import '../../shared/models/principle.dart';
+import '../../shared/models/principle_event.dart';
 import '../../shared/models/workout.dart';
+import '../../shared/services/doctrine_service.dart';
 
 enum AnalyticsRange {
   d7,
@@ -1902,6 +1905,9 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
     required _RangeReport rr,
     required List<dynamic> history,
     required Map<String, Quest> questsById,
+    required List<Habit> habits,
+    required List<Principle> principles,
+    required List<PrincipleEvent> principleEvents,
   }) {
     if (rr.buckets.isEmpty) {
       return _BodyMindDomainReport(
@@ -1949,22 +1955,90 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
     final cutoff = rr.buckets.first.start;
     final endExclusive = rr.buckets.last.endExclusive;
 
-    void addToAgg(_BodyMindBucketAgg a, String domain, int minutes, int xp) {
+    String habitDomain(Habit h) {
+      for (final t in h.tags) {
+        final k = t.trim().toLowerCase();
+        if (k == 'body') return 'body';
+        if (k == 'mind') return 'mind';
+      }
+      return 'other';
+    }
+
+    int habitMinutesEstimate(Habit h) {
+      // Look for time hints like "10 min" / "1 hour" in title/notes.
+      final text = '${h.title} ${h.notes ?? ''}'.toLowerCase();
+      final m = RegExp(r'(\d{1,3})\s*(min|mins|minute|minutes|m)\b').firstMatch(text);
+      if (m != null) {
+        final n = int.tryParse(m.group(1) ?? '');
+        if (n != null && n > 0) return n.clamp(1, 240);
+      }
+      final hMatch = RegExp(r'(\d{1,2})\s*(h|hr|hrs|hour|hours)\b').firstMatch(text);
+      if (hMatch != null) {
+        final n = int.tryParse(hMatch.group(1) ?? '');
+        if (n != null && n > 0) return (n * 60).clamp(5, 240);
+      }
+      return 5;
+    }
+
+    double habitDifficultyFactor(Habit h) {
+      // Optional: users can add tags like easy/medium/hard or difficulty:1..5.
+      final tags = h.tags.map((t) => t.trim().toLowerCase()).toList(growable: false);
+      for (final t in tags) {
+        final m = RegExp(r'^difficulty\s*:\s*([1-5])$').firstMatch(t);
+        if (m != null) {
+          final v = int.tryParse(m.group(1) ?? '') ?? 3;
+          // 1..5 -> 0.85..1.25
+          return 0.75 + (v * 0.1);
+        }
+      }
+      if (tags.contains('very hard')) return 1.4;
+      if (tags.contains('hard')) return 1.2;
+      if (tags.contains('easy')) return 0.85;
+      return 1.0;
+    }
+
+    String principleDomain(Principle p, Map<String, Habit> habitsById) {
+      final k = p.rule.kind;
+      if (k == DoctrineService.ruleRequireWorkoutDaily) return 'body';
+      if (k == DoctrineService.ruleNoBreakTakenDuringFocus) return 'mind';
+      if (k == DoctrineService.ruleNoMissionAbandon) return 'mind';
+      if (k == DoctrineService.ruleRequireHabitDaily) {
+        final habitId = p.rule.params['habitId']?.toString();
+        final h = habitId == null ? null : habitsById[habitId];
+        if (h != null) return habitDomain(h);
+      }
+      return 'other';
+    }
+
+    void addToAgg(
+      _BodyMindBucketAgg a,
+      String domain, {
+      int minutes = 0,
+      int xp = 0,
+      int sessions = 0,
+      int score = 0,
+    }) {
       switch (domain) {
         case 'body':
           a.bodyMinutes += minutes;
-          a.bodySessions += 1;
+          a.bodySessions += sessions;
           a.bodyXp += xp;
+          a.bodyScore += score;
+          if (a.bodyScore < 0) a.bodyScore = 0;
           break;
         case 'mind':
           a.mindMinutes += minutes;
-          a.mindSessions += 1;
+          a.mindSessions += sessions;
           a.mindXp += xp;
+          a.mindScore += score;
+          if (a.mindScore < 0) a.mindScore = 0;
           break;
         default:
           a.otherMinutes += minutes;
-          a.otherSessions += 1;
+          a.otherSessions += sessions;
           a.otherXp += xp;
+          a.otherScore += score;
+          if (a.otherScore < 0) a.otherScore = 0;
           break;
       }
     }
@@ -1989,7 +2063,57 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
       final totalMs = (log.totalMs as num).toInt();
       final minutes = _minutesFromMs(totalMs);
       final xp = (log.earnedExp as num).toInt();
-      addToAgg(bucketAgg[idx], domain, minutes, xp);
+      addToAgg(bucketAgg[idx], domain, minutes: minutes, xp: xp, sessions: 1, score: minutes);
+    }
+
+    // Habits: contribute to score only (not focus minutes).
+    for (final h in habits) {
+      if (h.archived) continue;
+      final domain = habitDomain(h);
+      final baseMinutes = habitMinutesEstimate(h);
+      final factor = habitDifficultyFactor(h);
+      final scorePer = (baseMinutes * factor).round().clamp(1, 240);
+
+      for (final c in h.completions) {
+        final t = DateTime.fromMillisecondsSinceEpoch(c.completedAtMs);
+        if (t.isBefore(cutoff) || !t.isBefore(endExclusive)) continue;
+        final idx = indexByKey[keyForTime(t)];
+        if (idx == null) continue;
+        addToAgg(bucketAgg[idx], domain, score: scorePer);
+      }
+    }
+
+    // Doctrine events: violations penalize the corresponding domain.
+    final principlesById = <String, Principle>{
+      for (final p in principles) p.id: p,
+    };
+    final habitsById = <String, Habit>{
+      for (final h in habits) h.id: h,
+    };
+
+    for (final e in principleEvents) {
+      final t = DateTime.fromMillisecondsSinceEpoch(e.atMs);
+      if (t.isBefore(cutoff) || !t.isBefore(endExclusive)) continue;
+      final idx = indexByKey[keyForTime(t)];
+      if (idx == null) continue;
+
+      final p = principlesById[e.principleId];
+      final domain = p == null ? 'other' : principleDomain(p, habitsById);
+
+      final strict = (p?.strictness ?? 3).clamp(1, 5);
+      final conf = (e.confidence ?? 1.0).clamp(0.0, 1.0);
+      final type = e.type.trim().toLowerCase();
+
+      // Tuned for “Medium” influence:
+      // - adherence gives a noticeable lift
+      // - violations hit harder than adherence helps
+      // Scores are in “minutes-equivalent” units (focus sessions add +1 per focused minute).
+      final adherence = (3 * strict * conf).round();
+      final violation = (7 * strict * conf).round();
+      final delta = type == 'violation' ? -violation : (type == 'adherence' ? adherence : 0);
+      if (delta != 0) {
+        addToAgg(bucketAgg[idx], domain, score: delta);
+      }
     }
 
     final totals = _BodyMindTotals.fromBuckets(bucketAgg);
@@ -2004,8 +2128,18 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
     _RangeReport rr,
     List<dynamic> history,
     Map<String, Quest> questsById,
+    List<Habit> habits,
+    List<Principle> principles,
+    List<PrincipleEvent> principleEvents,
   ) {
-    final report = _computeBodyMindDomainReport(rr: rr, history: history, questsById: questsById);
+    final report = _computeBodyMindDomainReport(
+      rr: rr,
+      history: history,
+      questsById: questsById,
+      habits: habits,
+      principles: principles,
+      principleEvents: principleEvents,
+    );
     if (report.buckets.isEmpty) {
       return PanelCard(
         title: 'Body vs Mind',
@@ -2059,9 +2193,9 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
     }
 
     final totals = report.totals;
-    final totalMinutes = max(1, totals.totalMinutes);
-    final bodyPct = ((totals.bodyMinutes / totalMinutes) * 100).round().clamp(0, 100);
-    final mindPct = ((totals.mindMinutes / totalMinutes) * 100).round().clamp(0, 100);
+    final totalScore = max(1, totals.totalScore);
+    final bodyPct = ((totals.bodyScore / totalScore) * 100).round().clamp(0, 100);
+    final mindPct = ((totals.mindScore / totalScore) * 100).round().clamp(0, 100);
     final otherPct = (100 - bodyPct - mindPct).clamp(0, 100);
 
     final summary = 'Body ${totals.bodyMinutes}m ($bodyPct%) • Mind ${totals.mindMinutes}m ($mindPct%)'
@@ -2070,7 +2204,7 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
     return PanelCard(
       title: 'Body vs Mind',
       subtitle: 'Mission domains (${_rangeLabel(rr.range)}).',
-      help: 'Focus time is attributed to the domain of the mission you worked on. Set a mission domain (Body/Mind) to improve accuracy.',
+      help: 'Minutes come from your focus sessions by mission domain. The Body/Mind % is a weighted score that also includes habit completions and principle adherence/violations.',
       summary: summary,
       animateChild: true,
       child: Column(
@@ -2185,234 +2319,6 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
               ],
             ],
           ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildHabitsSummaryPanel(_RangeReport rr, List<Habit> habits) {
-    final active = habits.where((h) => !h.archived).toList();
-    if (active.isEmpty) {
-      return PanelCard(
-        title: 'Habits',
-        subtitle: 'Consistency snapshot (${_rangeLabel(rr.range)}).',
-        help: 'Tracks your habit completions over time. Add a few habits to start seeing trends.',
-        summary: 'No active habits yet.',
-        child: const SizedBox(
-          height: 110,
-          child: Center(child: Text('No habits yet.', style: TextStyle(color: AppTheme.textSecondary))),
-        ),
-      );
-    }
-
-    if (rr.buckets.isEmpty) {
-      return const SizedBox.shrink();
-    }
-
-    int keyForBucketStart(DateTime s) {
-      return switch (rr.period) {
-        ReportPeriod.day => s.year * 10000 + s.month * 100 + s.day,
-        ReportPeriod.week => s.year * 10000 + s.month * 100 + s.day,
-        ReportPeriod.month => s.year * 100 + s.month,
-        ReportPeriod.year => s.year,
-      };
-    }
-
-    int keyForTime(DateTime t) {
-      switch (rr.period) {
-        case ReportPeriod.day:
-          final s = DateTime(t.year, t.month, t.day);
-          return s.year * 10000 + s.month * 100 + s.day;
-        case ReportPeriod.week:
-          final day = DateTime(t.year, t.month, t.day);
-          final s = day.subtract(Duration(days: day.weekday - DateTime.monday));
-          return s.year * 10000 + s.month * 100 + s.day;
-        case ReportPeriod.month:
-          return t.year * 100 + t.month;
-        case ReportPeriod.year:
-          return t.year;
-      }
-    }
-
-    final indexByKey = <int, int>{};
-    for (int i = 0; i < rr.buckets.length; i++) {
-      indexByKey[keyForBucketStart(rr.buckets[i].start)] = i;
-    }
-
-    final cutoff = rr.buckets.first.start;
-    final endExclusive = rr.buckets.last.endExclusive;
-
-    final completionsByBucket = List<int>.filled(rr.buckets.length, 0);
-    final completionDaysByBucket = List<Set<int>>.generate(rr.buckets.length, (_) => <int>{});
-    final completionsByHabit = <String, int>{};
-
-    for (final h in active) {
-      for (final c in h.completions) {
-        final t = DateTime.fromMillisecondsSinceEpoch(c.completedAtMs);
-        if (t.isBefore(cutoff) || !t.isBefore(endExclusive)) continue;
-        final idx = indexByKey[keyForTime(t)];
-        if (idx == null) continue;
-        completionsByBucket[idx] += 1;
-        // dayKey is already YYYYMMDD, unique per habit per day.
-        if (c.dayKey > 0) completionDaysByBucket[idx].add(c.dayKey);
-        completionsByHabit[h.id] = (completionsByHabit[h.id] ?? 0) + 1;
-      }
-    }
-
-    var maxY = completionsByBucket.isEmpty ? 0 : completionsByBucket.reduce(max);
-
-    String xLabel(int i) {
-      final d = rr.buckets[i].start;
-      switch (rr.period) {
-        case ReportPeriod.day:
-          return '${d.month}/${d.day}';
-        case ReportPeriod.week:
-          return '${d.month}/${d.day}';
-        case ReportPeriod.month:
-          return '${d.month}/${d.year % 100}';
-        case ReportPeriod.year:
-          return '${d.year}';
-      }
-    }
-
-    int interval;
-    if (rr.buckets.length <= 8) {
-      interval = 1;
-    } else if (rr.buckets.length <= 14) {
-      interval = 2;
-    } else {
-      interval = 4;
-    }
-
-    final spots = <FlSpot>[];
-    for (int i = 0; i < rr.buckets.length; i++) {
-      spots.add(FlSpot(i.toDouble(), completionsByBucket[i].toDouble()));
-    }
-
-    final totalCompletions = completionsByBucket.fold<int>(0, (s, v) => s + v);
-    final activeBuckets = completionsByBucket.where((v) => v > 0).length;
-    final consistencyPct = rr.buckets.isEmpty
-        ? 0
-        : ((activeBuckets / rr.buckets.length) * 100).round().clamp(0, 100);
-
-    final sortedHabits = active
-        .map((h) => MapEntry(h, completionsByHabit[h.id] ?? 0))
-        .toList()
-      ..sort((a, b) => b.value.compareTo(a.value));
-
-    final summary = 'Total $totalCompletions completions • Consistency $consistencyPct%';
-
-    return PanelCard(
-      title: 'Habits',
-      subtitle: 'Completions over time (${_rangeLabel(rr.range)}).',
-      help: 'Counts total habit completions in each bucket. This is a quick signal for routine stability.',
-      summary: summary,
-      animateChild: true,
-      trailing: IconButton(
-        tooltip: 'Open Habit analytics',
-        onPressed: () => context.go('/habits/analytics'),
-        icon: const Icon(LucideIcons.externalLink, size: 18),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: [
-              _statChip('Active habits', '${active.length}'),
-              _statChip('Completions', '$totalCompletions'),
-              _statChip('Consistency', '$consistencyPct%'),
-            ],
-          ),
-          const SizedBox(height: 12),
-          SizedBox(
-            height: 200,
-            child: LineChart(
-              LineChartData(
-                minX: 0,
-                maxX: (rr.buckets.length - 1).toDouble(),
-                minY: 0,
-                maxY: max(1, maxY).toDouble(),
-                gridData: AnalyticsChartStyle.grid(),
-                borderData: AnalyticsChartStyle.border(),
-                lineTouchData: AnalyticsChartStyle.lineTouch(
-                  labelForSpot: (spot) {
-                    final idx = spot.x.toInt().clamp(0, rr.buckets.length - 1);
-                    final uniqueDays = completionDaysByBucket[idx].length;
-                    return '${xLabel(idx)}: ${spot.y.toInt()} completions ($uniqueDays day(s))';
-                  },
-                ),
-                titlesData: FlTitlesData(
-                  topTitles: AnalyticsChartStyle.noAxisTitles(),
-                  rightTitles: AnalyticsChartStyle.noAxisTitles(),
-                  leftTitles: AxisTitles(
-                    sideTitles: SideTitles(
-                      showTitles: true,
-                      reservedSize: 36,
-                      interval: max(1, (maxY / 3).floor()).toDouble(),
-                      getTitlesWidget: (value, meta) => Text(
-                        value.toInt().toString(),
-                        style: AnalyticsChartStyle.axisTextStyle(),
-                      ),
-                    ),
-                  ),
-                  bottomTitles: AxisTitles(
-                    sideTitles: SideTitles(
-                      showTitles: true,
-                      interval: interval.toDouble(),
-                      getTitlesWidget: (value, meta) {
-                        final idx = value.toInt();
-                        if (idx < 0 || idx >= rr.buckets.length) return const SizedBox.shrink();
-                        return Padding(
-                          padding: const EdgeInsets.only(top: 6.0),
-                          child: Text(
-                            xLabel(idx),
-                            style: AnalyticsChartStyle.axisTextStyle(),
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                ),
-                lineBarsData: [
-                  LineChartBarData(
-                    spots: spots,
-                    isCurved: true,
-                    color: Colors.greenAccent,
-                    barWidth: 3,
-                    dotData: const FlDotData(show: false),
-                    belowBarData: BarAreaData(show: true, color: Colors.greenAccent.withValues(alpha: 0.08)),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          if (sortedHabits.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            const Text('Top habits', style: TextStyle(color: AppTheme.textSecondary, fontSize: 12, fontWeight: FontWeight.w800)),
-            const SizedBox(height: 8),
-            ...sortedHabits.take(5).map((e) {
-              final title = e.key.title.trim().isEmpty ? 'Untitled' : e.key.title.trim();
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 8.0),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        title,
-                        style: const TextStyle(color: AppTheme.textPrimary, fontWeight: FontWeight.w700),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Text('${e.value}', style: const TextStyle(color: AppTheme.textSecondary)),
-                  ],
-                ),
-              );
-            }),
-          ],
         ],
       ),
     );
@@ -2916,6 +2822,8 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
     final fatigue = ref.watch(userProvider.select((s) => s.fatigue));
     final maxFatigue = ref.watch(userProvider.select((s) => s.maxFatigue));
     final habits = ref.watch(userProvider.select((s) => s.habits));
+    final principles = ref.watch(userProvider.select((s) => s.principles));
+    final principleEvents = ref.watch(userProvider.select((s) => s.principleEvents));
     final workout = ref.watch(userProvider.select((s) => s.workout));
 
     final questsById = <String, Quest>{
@@ -3160,10 +3068,7 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
                       ),
                       const SizedBox(height: 16),
 
-                      _buildBodyMindDomainPanel(rangeReport, history, questsById),
-                      const SizedBox(height: 16),
-
-                      _buildHabitsSummaryPanel(rangeReport, habits),
+                      _buildBodyMindDomainPanel(rangeReport, history, questsById, habits, principles, principleEvents),
                       const SizedBox(height: 16),
 
                       _buildWorkoutSummaryPanel(rangeReport, workout),
@@ -4229,6 +4134,11 @@ class _BodyMindBucketAgg {
   int mindMinutes = 0;
   int otherMinutes = 0;
 
+  // Weighted score used for Body/Mind percentage (missions + habits + doctrine).
+  int bodyScore = 0;
+  int mindScore = 0;
+  int otherScore = 0;
+
   int bodySessions = 0;
   int mindSessions = 0;
   int otherSessions = 0;
@@ -4242,6 +4152,9 @@ class _BodyMindTotals {
   final int bodyMinutes;
   final int mindMinutes;
   final int otherMinutes;
+  final int bodyScore;
+  final int mindScore;
+  final int otherScore;
   final int bodySessions;
   final int mindSessions;
   final int otherSessions;
@@ -4250,6 +4163,7 @@ class _BodyMindTotals {
   final int otherXp;
 
   int get totalMinutes => bodyMinutes + mindMinutes + otherMinutes;
+  int get totalScore => bodyScore + mindScore + otherScore;
   int get totalSessions => bodySessions + mindSessions + otherSessions;
   int get totalXp => bodyXp + mindXp + otherXp;
 
@@ -4257,6 +4171,9 @@ class _BodyMindTotals {
     required this.bodyMinutes,
     required this.mindMinutes,
     required this.otherMinutes,
+    required this.bodyScore,
+    required this.mindScore,
+    required this.otherScore,
     required this.bodySessions,
     required this.mindSessions,
     required this.otherSessions,
@@ -4269,6 +4186,9 @@ class _BodyMindTotals {
     bodyMinutes: 0,
     mindMinutes: 0,
     otherMinutes: 0,
+    bodyScore: 0,
+    mindScore: 0,
+    otherScore: 0,
     bodySessions: 0,
     mindSessions: 0,
     otherSessions: 0,
@@ -4281,6 +4201,9 @@ class _BodyMindTotals {
     var bodyMinutes = 0;
     var mindMinutes = 0;
     var otherMinutes = 0;
+    var bodyScore = 0;
+    var mindScore = 0;
+    var otherScore = 0;
     var bodySessions = 0;
     var mindSessions = 0;
     var otherSessions = 0;
@@ -4291,6 +4214,9 @@ class _BodyMindTotals {
       bodyMinutes += b.bodyMinutes;
       mindMinutes += b.mindMinutes;
       otherMinutes += b.otherMinutes;
+      bodyScore += b.bodyScore;
+      mindScore += b.mindScore;
+      otherScore += b.otherScore;
       bodySessions += b.bodySessions;
       mindSessions += b.mindSessions;
       otherSessions += b.otherSessions;
@@ -4302,6 +4228,9 @@ class _BodyMindTotals {
       bodyMinutes: bodyMinutes,
       mindMinutes: mindMinutes,
       otherMinutes: otherMinutes,
+      bodyScore: bodyScore,
+      mindScore: mindScore,
+      otherScore: otherScore,
       bodySessions: bodySessions,
       mindSessions: mindSessions,
       otherSessions: otherSessions,
