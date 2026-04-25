@@ -18,6 +18,7 @@ import '../../shared/services/sensitive_screen_lock_prefs.dart';
 import '../../shared/widgets/cyber_card.dart';
 import '../../shared/widgets/page_entrance.dart';
 import '../../shared/widgets/ai_inbox_bell_action.dart';
+import '../../shared/widgets/app_toast.dart';
 
 class CloudSyncScreen extends ConsumerStatefulWidget {
   const CloudSyncScreen({super.key});
@@ -67,7 +68,6 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
   }
 
   Future<void> _runDriveHealthChecks() async {
-    final messenger = ScaffoldMessenger.of(context);
     setState(() => _loading = true);
     DriveHealthReport report;
     try {
@@ -76,7 +76,7 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
       // Should never throw, but just in case.
       if (!mounted) return;
       setState(() => _loading = false);
-      messenger.showSnackBar(SnackBar(content: Text('Health checks failed: $e')));
+      AppToast.show(context, message: 'Health checks failed: $e');
       return;
     }
 
@@ -766,10 +766,9 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
                   onPressed: _loading
                       ? null
                       : () async {
-                          final messenger = ScaffoldMessenger.of(context);
                           setState(() => _loading = true);
                           final ok = await DriveSyncService.instance.signIn();
-                          if (!mounted) return;
+                          if (!context.mounted) return;
                           if (!ok) {
                             _log(
                               category: 'sync',
@@ -777,11 +776,10 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
                               severity: AuditLogSeverity.error,
                               details: _signInFailedMessage(),
                             );
-                            messenger.showSnackBar(
-                              SnackBar(
-                                content: Text(_signInFailedMessage()),
-                                duration: Duration(seconds: 8),
-                              ),
+                            AppToast.show(
+                              context,
+                              message: _signInFailedMessage(),
+                              duration: const Duration(seconds: 8),
                             );
                           } else {
                             _log(category: 'sync', action: 'Drive sign-in succeeded');
@@ -809,12 +807,11 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
                   onPressed: (!_signedIn || _loading)
                       ? null
                       : () async {
-                          final messenger = ScaffoldMessenger.of(context);
                           setState(() => _loading = true);
                           await ref.read(userProvider.notifier).syncFromDriveIfRemoteNewer();
                           _log(category: 'sync', action: 'Sync now requested');
-                          if (!mounted) return;
-                          messenger.showSnackBar(const SnackBar(content: Text('Sync requested.')));
+                          if (!context.mounted) return;
+                          AppToast.show(context, message: 'Sync requested.');
                           unawaited(_refresh());
                         },
                   icon: const Icon(LucideIcons.refreshCw, size: 16),
@@ -834,25 +831,21 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
                   onPressed: (!_signedIn || _loading)
                       ? null
                       : () async {
-                          final messenger = ScaffoldMessenger.of(context);
                           setState(() => _loading = true);
                           final json = ref.read(userProvider.notifier).exportUserStatsJson(pretty: false);
                           final ok = await DriveSyncService.instance.uploadLatest(json, allowDailySnapshot: true);
-                          if (!mounted) return;
+                          if (!context.mounted) return;
                           _log(
                             category: 'sync',
                             action: ok ? 'Upload now succeeded' : 'Upload now failed',
                             severity: ok ? AuditLogSeverity.info : AuditLogSeverity.error,
                           );
-                          messenger.showSnackBar(
-                            SnackBar(
-                              content: Text(
-                                ok
-                                    ? 'Uploaded to Google Drive.'
-                                    : 'Upload failed. Check “Last error” for details.',
-                              ),
-                              duration: const Duration(seconds: 8),
-                            ),
+                          AppToast.show(
+                            context,
+                            message: ok
+                                ? 'Uploaded to Google Drive.'
+                                : 'Upload failed. Check “Last error” for details.',
+                            duration: const Duration(seconds: 8),
                           );
                           unawaited(_refresh());
                         },
@@ -864,22 +857,20 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
                   onPressed: (!_signedIn || _loading)
                       ? null
                       : () async {
-                          final messenger = ScaffoldMessenger.of(context);
                           setState(() => _loading = true);
 
                           final unlocked = await _ensureCloudRestoreUnlocked();
-                          if (!mounted) return;
+                          if (!context.mounted) return;
                           if (!unlocked) {
                             _log(
                               category: 'restore',
                               action: 'Cloud restore blocked (device auth)',
                               severity: AuditLogSeverity.warning,
                             );
-                            messenger.showSnackBar(
-                              const SnackBar(
-                                content: Text('Cloud restore locked. Device authentication is required.'),
-                                duration: Duration(seconds: 6),
-                              ),
+                            AppToast.show(
+                              context,
+                              message: 'Cloud restore locked. Device authentication is required.',
+                              duration: const Duration(seconds: 6),
                             );
                             setState(() => _loading = false);
                             return;
@@ -887,21 +878,21 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
 
                           final dl = await DriveSyncService.instance.downloadLatest();
                           if (dl == null) {
-                            if (!mounted) return;
+                            if (!context.mounted) return;
                             _log(category: 'restore', action: 'Download now: no remote backup found');
-                            messenger.showSnackBar(const SnackBar(content: Text('No remote backup found.')));
+                            AppToast.show(context, message: 'No remote backup found.');
                             unawaited(_refresh());
                             return;
                           }
 
-                          if (!mounted) return;
+                          if (!context.mounted) return;
 
                           // Capture current local state before any overwrite.
                           final localBefore = ref.read(userProvider.notifier).exportUserStatsJson(pretty: false);
 
                           // Conflict detection: if local has changes since last upload and remote is newer than last upload.
                           final statusNow = await DriveSyncService.instance.getStatus();
-                          if (!mounted) return;
+                          if (!context.mounted) return;
                           final lastUploadAt = statusNow.lastUploadAtMs ?? 0;
                           final lastLocalSaveAt = statusNow.lastLocalSaveAtMs ?? 0;
 
@@ -930,7 +921,7 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
 
                             if (action == _ConflictAction.cancel) {
                               _log(category: 'sync', action: 'Conflict resolution cancelled');
-                              messenger.showSnackBar(const SnackBar(content: Text('Sync cancelled.')));
+                              AppToast.show(context, message: 'Sync cancelled.');
                               unawaited(_refresh());
                               return;
                             }
@@ -944,9 +935,10 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
                               );
                               final json = ref.read(userProvider.notifier).exportUserStatsJson(pretty: false);
                               final ok = await DriveSyncService.instance.uploadLatest(json, allowDailySnapshot: true);
-                              if (!mounted) return;
-                              messenger.showSnackBar(
-                                SnackBar(content: Text(ok ? 'Uploaded local version to Google Drive.' : 'Upload failed.')),
+                              if (!context.mounted) return;
+                              AppToast.show(
+                                context,
+                                message: ok ? 'Uploaded local version to Google Drive.' : 'Upload failed.',
                               );
                               unawaited(_refresh());
                               return;
@@ -968,7 +960,7 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
                           if (!context.mounted) return;
                           if (!confirmed) {
                             _log(category: 'restore', action: 'Download overwrite cancelled');
-                            messenger.showSnackBar(const SnackBar(content: Text('Import cancelled.')));
+                            AppToast.show(context, message: 'Import cancelled.');
                             unawaited(_refresh());
                             return;
                           }
@@ -987,7 +979,7 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
                           );
 
                           final ok = await ref.read(userProvider.notifier).importUserStatsJson(dl.json);
-                          if (!mounted) return;
+                          if (!context.mounted) return;
 
                           if (!ok) {
                             _log(
@@ -995,7 +987,7 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
                               action: 'Download import failed',
                               severity: AuditLogSeverity.error,
                             );
-                            messenger.showSnackBar(const SnackBar(content: Text('Import failed (invalid or incompatible backup).')));
+                            AppToast.show(context, message: 'Import failed (invalid or incompatible backup).');
                             unawaited(_refresh());
                             return;
                           }
@@ -1006,19 +998,16 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
                           await prefs.remove(DriveSyncService.prefConflictRemoteModified);
                           await prefs.remove(DriveSyncService.prefConflictDetectedAtMs);
 
-                          if (!mounted) return;
-                          messenger.showSnackBar(
-                            SnackBar(
-                              content: const Text('Downloaded and imported.'),
-                              duration: const Duration(seconds: 8),
-                              action: SnackBarAction(
-                                label: 'Undo',
-                                onPressed: () {
-                                  _log(category: 'restore', action: 'Undo after Drive download overwrite');
-                                  unawaited(_undoRestoreLocal(localBefore));
-                                },
-                              ),
-                            ),
+                          if (!context.mounted) return;
+                          AppToast.show(
+                            context,
+                            message: 'Downloaded and imported.',
+                            actionLabel: 'Undo',
+                            onAction: () {
+                              _log(category: 'restore', action: 'Undo after Drive download overwrite');
+                              unawaited(_undoRestoreLocal(localBefore));
+                            },
+                            duration: const Duration(seconds: 8),
                           );
 
                           unawaited(_refresh());
@@ -1031,7 +1020,6 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
                   onPressed: _loading
                       ? null
                       : () async {
-                          final messenger = ScaffoldMessenger.of(context);
                           setState(() => _loading = true);
                           try {
                             final json = ref.read(userProvider.notifier).exportUserStatsJson(pretty: false);
@@ -1044,12 +1032,11 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
                               action: 'Restore point created',
                               details: _fmtMs(snap.createdAtMs),
                             );
-                            if (!mounted) return;
-                            messenger.showSnackBar(
-                              SnackBar(
-                                content: Text('Restore point created (${_fmtMs(snap.createdAtMs)}).'),
-                                duration: const Duration(seconds: 6),
-                              ),
+                            if (!context.mounted) return;
+                            AppToast.show(
+                              context,
+                              message: 'Restore point created (${_fmtMs(snap.createdAtMs)}).',
+                              duration: const Duration(seconds: 6),
                             );
                           } catch (_) {
                             _log(
@@ -1057,10 +1044,8 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
                               action: 'Restore point creation failed',
                               severity: AuditLogSeverity.error,
                             );
-                            if (!mounted) return;
-                            messenger.showSnackBar(
-                              const SnackBar(content: Text('Failed to create restore point.')),
-                            );
+                            if (!context.mounted) return;
+                            AppToast.show(context, message: 'Failed to create restore point.');
                           } finally {
                             if (mounted) setState(() => _loading = false);
                           }
@@ -1077,7 +1062,6 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
                     onPressed: (!_signedIn || _loading)
                         ? null
                         : () async {
-                            final messenger = ScaffoldMessenger.of(context);
                             final confirmed = await _confirmResetCloudData(context);
                             if (!confirmed) return;
 
@@ -1097,16 +1081,13 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
                                 severity: ok ? AuditLogSeverity.warning : AuditLogSeverity.error,
                               );
 
-                            if (!mounted) return;
-                            messenger.showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                  ok
-                                      ? 'Cloud data reset. (Drive AppData cleared)'
-                                      : 'Reset failed. Check “Last error” for details.',
-                                ),
-                                duration: const Duration(seconds: 8),
-                              ),
+                            if (!context.mounted) return;
+                            AppToast.show(
+                              context,
+                              message: ok
+                                  ? 'Cloud data reset. (Drive AppData cleared)'
+                                  : 'Reset failed. Check “Last error” for details.',
+                              duration: const Duration(seconds: 8),
                             );
 
                             // If Drive is primary, re-sync so the app can re-initialize Drive from local cache.
@@ -1160,10 +1141,7 @@ class _CloudSyncScreenState extends ConsumerState<CloudSyncScreen> {
   Future<void> _undoRestoreLocal(String json) async {
     final restored = await ref.read(userProvider.notifier).importUserStatsJson(json);
     if (!mounted) return;
-    final messenger = ScaffoldMessenger.of(context);
-    messenger.showSnackBar(
-      SnackBar(content: Text(restored ? 'Restored previous local data.' : 'Undo failed.')),
-    );
+    AppToast.show(context, message: restored ? 'Restored previous local data.' : 'Undo failed.');
     unawaited(_refresh());
   }
 

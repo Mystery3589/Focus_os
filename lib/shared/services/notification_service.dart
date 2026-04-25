@@ -259,6 +259,107 @@ class NotificationService {
     }
   }
 
+  static const int _maxEventReminderSlots = 20;
+
+  int _eventSlotId(String eventId, int slot) {
+    return _idForKey('event:$eventId:slot:$slot');
+  }
+
+  Future<void> scheduleEventReminders({
+    required String eventId,
+    required String title,
+    required List<DateTime> occurrenceStarts,
+    required bool allDay,
+    required int hourIfAllDay,
+    required int? allDayReminderMinutesSinceMidnight,
+    required int minutesBefore,
+    int maxSlots = _maxEventReminderSlots,
+  }) async {
+    try {
+      await ensureInitialized();
+      if (!_initialized) return;
+
+      final slots = max(1, min(maxSlots, _maxEventReminderSlots));
+      final before = Duration(minutes: minutesBefore.clamp(0, 7 * 24 * 60));
+
+      final androidDetails = AndroidNotificationDetails(
+        'calendar_events',
+        'Calendar event reminders',
+        channelDescription: 'Reminders for your calendar events',
+        importance: Importance.defaultImportance,
+        priority: Priority.defaultPriority,
+      );
+
+      final now = tz.TZDateTime.now(tz.local);
+      final minsSinceMidnight = allDayReminderMinutesSinceMidnight;
+      final allDayHour = hourIfAllDay.clamp(0, 23);
+      final allDayMinute = (minsSinceMidnight == null)
+          ? 0
+          : minsSinceMidnight.clamp(0, 24 * 60 - 1) % 60;
+      final allDayHourFromMins = (minsSinceMidnight == null)
+          ? allDayHour
+          : (minsSinceMidnight.clamp(0, 24 * 60 - 1) ~/ 60);
+
+      final normalizedStarts = List<DateTime>.from(occurrenceStarts)
+        ..sort((a, b) => a.compareTo(b));
+
+      var slot = 0;
+      for (final occStart in normalizedStarts) {
+        if (slot >= slots) break;
+
+        tz.TZDateTime baseWhen;
+        if (allDay) {
+          baseWhen = tz.TZDateTime(
+            tz.local,
+            occStart.year,
+            occStart.month,
+            occStart.day,
+            allDayHourFromMins,
+            allDayMinute,
+          );
+        } else {
+          baseWhen = tz.TZDateTime.from(occStart, tz.local);
+        }
+
+        final when = baseWhen.subtract(before);
+        if (when.isBefore(now)) continue;
+
+        final id = _eventSlotId(eventId, slot);
+        slot += 1;
+
+        await _plugin.zonedSchedule(
+          id,
+          'Event reminder',
+          title,
+          when,
+          NotificationDetails(android: androidDetails),
+          androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
+          uiLocalNotificationDateInterpretation: UILocalNotificationDateInterpretation.absoluteTime,
+          matchDateTimeComponents: null,
+        );
+      }
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  Future<void> cancelEventReminders({
+    required String eventId,
+    int maxSlots = _maxEventReminderSlots,
+  }) async {
+    try {
+      await ensureInitialized();
+      if (!_initialized) return;
+
+      final slots = max(1, min(maxSlots, _maxEventReminderSlots));
+      for (var slot = 0; slot < slots; slot++) {
+        await _plugin.cancel(_eventSlotId(eventId, slot));
+      }
+    } catch (_) {
+      // ignore
+    }
+  }
+
   Future<void> cancelEventReminder(String eventId) async {
     try {
       await ensureInitialized();

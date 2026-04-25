@@ -23,6 +23,7 @@ import '../../shared/widgets/ai_inbox_bell_action.dart';
 import '../../shared/widgets/premium_list_tile.dart';
 import '../../shared/widgets/sync_status_format.dart';
 import '../../shared/widgets/premium_chip.dart';
+import '../../shared/widgets/app_toast.dart';
 
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
@@ -97,23 +98,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       final result = await AppCacheService.instance.clearAllCaches();
       if (!context.mounted) return;
 
-      final messenger = ScaffoldMessenger.of(context);
-      messenger.hideCurrentSnackBar();
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(
-            result.removedPrefKeys <= 0
-                ? 'Caches cleared.'
-                : 'Caches cleared (${result.removedPrefKeys} entries).',
-          ),
-          duration: const Duration(seconds: 4),
-        ),
+      AppToast.show(
+        context,
+        message: result.removedPrefKeys <= 0
+            ? 'Caches cleared.'
+            : 'Caches cleared (${result.removedPrefKeys} entries).',
+        duration: const Duration(seconds: 4),
       );
     } catch (_) {
       if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not clear caches right now.')),
-      );
+      AppToast.show(context, message: 'Could not clear caches right now.');
     }
   }
 
@@ -564,9 +558,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   ),
                 );
                 if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Backup JSON copied to clipboard.')),
-                  );
+                  AppToast.show(context, message: 'Backup JSON copied to clipboard.');
                 }
               },
               child: const Text('Copy', style: TextStyle(color: AppTheme.textSecondary)),
@@ -596,9 +588,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       final bytes = file.bytes;
       if (bytes == null) {
         if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Could not read file contents.')),
-          );
+          AppToast.show(context, message: 'Could not read file contents.');
         }
         return;
       }
@@ -628,31 +618,22 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       if (!context.mounted) return;
 
       if (!ok) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Import failed (invalid or incompatible backup).')),
-        );
+        AppToast.show(context, message: 'Import failed (invalid or incompatible backup).');
         return;
       }
 
-      final messenger = ScaffoldMessenger.of(context);
-      messenger.hideCurrentSnackBar();
-      messenger.showSnackBar(
-        SnackBar(
-          content: const Text('Backup imported from file.'),
-          duration: const Duration(seconds: 8),
-          action: SnackBarAction(
-            label: 'Undo',
-            onPressed: () {
-              unawaited(ref.read(userProvider.notifier).importUserStatsJson(localBefore));
-            },
-          ),
-        ),
+      AppToast.show(
+        context,
+        message: 'Backup imported from file.',
+        actionLabel: 'Undo',
+        onAction: () {
+          unawaited(ref.read(userProvider.notifier).importUserStatsJson(localBefore));
+        },
+        duration: const Duration(seconds: 8),
       );
     } catch (_) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Import failed.')),
-        );
+        AppToast.show(context, message: 'Import failed.');
       }
     }
   }
@@ -780,19 +761,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
                     if (context.mounted) {
                       Navigator.of(context).pop();
-                      final messenger = ScaffoldMessenger.of(context);
-                      messenger.hideCurrentSnackBar();
-                      messenger.showSnackBar(
-                        SnackBar(
-                          content: const Text('Backup imported.'),
-                          duration: const Duration(seconds: 8),
-                          action: SnackBarAction(
-                            label: 'Undo',
-                            onPressed: () {
-                              unawaited(ref.read(userProvider.notifier).importUserStatsJson(localBefore));
-                            },
-                          ),
-                        ),
+                      AppToast.show(
+                        context,
+                        message: 'Backup imported.',
+                        actionLabel: 'Undo',
+                        onAction: () {
+                          unawaited(ref.read(userProvider.notifier).importUserStatsJson(localBefore));
+                        },
+                        duration: const Duration(seconds: 8),
                       );
                     }
                   },
@@ -1187,6 +1163,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final prefs = await SharedPreferences.getInstance();
     var lockInbox = prefs.getBool(SensitiveScreenLockPrefs.keyLockAiInbox) ?? false;
     var lockCloud = prefs.getBool(SensitiveScreenLockPrefs.keyLockCloudRestore) ?? false;
+    var lockFinance = prefs.getBool(SensitiveScreenLockPrefs.keyLockFinance) ?? false;
 
     if (!context.mounted) return;
 
@@ -1252,6 +1229,20 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
                       ),
                     ),
+                    SwitchListTile(
+                      value: lockFinance,
+                      onChanged: (v) => setState(() => lockFinance = v),
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        'Lock Finance',
+                        style: TextStyle(color: AppTheme.textPrimary, fontSize: 13, fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: const Text(
+                        'Prompt for device unlock before showing your assets, budgets, and transactions.',
+                        style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
+                      ),
+                    ),
                     const SizedBox(height: 6),
                     const Text(
                       'Note: On platforms without device-auth support, locked actions will be blocked.\n\n'
@@ -1267,6 +1258,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     setState(() {
                       lockInbox = false;
                       lockCloud = false;
+                      lockFinance = false;
                     });
                   },
                   child: const Text('Reset', style: TextStyle(color: AppTheme.textSecondary)),
@@ -1279,11 +1271,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   onPressed: () async {
                     await prefs.setBool(SensitiveScreenLockPrefs.keyLockAiInbox, lockInbox);
                     await prefs.setBool(SensitiveScreenLockPrefs.keyLockCloudRestore, lockCloud);
+                    await prefs.setBool(SensitiveScreenLockPrefs.keyLockFinance, lockFinance);
                     if (context.mounted) {
                       Navigator.of(context).pop();
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Security settings saved.')),
-                      );
+                      AppToast.show(context, message: 'Security settings saved.');
                     }
                   },
                   style: ElevatedButton.styleFrom(backgroundColor: AppTheme.primary, foregroundColor: Colors.black),

@@ -196,7 +196,8 @@ class _RuntimeEnvEditorScreenState extends State<RuntimeEnvEditorScreen> {
       ..._addedKeys,
     };
 
-    final out = all.difference(publicSet).difference(secretSet).toList()..sort();
+    final out = all.difference(publicSet).difference(secretSet).toList()
+      ..sort();
     return out;
   }
 
@@ -270,8 +271,14 @@ class _RuntimeEnvEditorScreenState extends State<RuntimeEnvEditorScreen> {
               ],
             ),
             actions: [
-              TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('Cancel')),
-              TextButton(onPressed: () => Navigator.of(context).pop(true), child: const Text('Add')),
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(false),
+                child: const Text('Cancel'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(true),
+                child: const Text('Add'),
+              ),
             ],
           );
         },
@@ -284,7 +291,10 @@ class _RuntimeEnvEditorScreenState extends State<RuntimeEnvEditorScreen> {
 
       final keyOk = RegExp(r'^[A-Za-z_][A-Za-z0-9_]*$').hasMatch(key);
       if (!keyOk) {
-        AppToast.show(context, message: 'Invalid key. Use letters/numbers/underscore.');
+        AppToast.show(
+          context,
+          message: 'Invalid key. Use letters/numbers/underscore.',
+        );
         return;
       }
 
@@ -305,7 +315,8 @@ class _RuntimeEnvEditorScreenState extends State<RuntimeEnvEditorScreen> {
   @override
   Widget build(BuildContext context) {
     final runtimeAvailable = !(kIsWeb || _path == null);
-    final hasStoredSecrets = runtimeAvailable && !_loading && _hasAnyStoredSecrets();
+    final hasStoredSecrets =
+        runtimeAvailable && !_loading && _hasAnyStoredSecrets();
 
     return Scaffold(
       appBar: AppBar(
@@ -315,7 +326,13 @@ class _RuntimeEnvEditorScreenState extends State<RuntimeEnvEditorScreen> {
           icon: const Icon(LucideIcons.chevronLeft),
           onPressed: () => context.pop(),
         ),
-        title: const Text('Runtime env (.env)', style: TextStyle(color: AppTheme.primary, fontWeight: FontWeight.bold)),
+        title: const Text(
+          'Runtime env (.env)',
+          style: TextStyle(
+            color: AppTheme.primary,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
         actions: [
           IconButton(
             tooltip: 'Reload',
@@ -323,10 +340,22 @@ class _RuntimeEnvEditorScreenState extends State<RuntimeEnvEditorScreen> {
             onPressed: _loading ? null : () => unawaited(_load()),
           ),
           TextButton(
-            onPressed: (_loading || _saving || !runtimeAvailable) ? null : () => unawaited(_save()),
+            onPressed: (_loading || _saving || !runtimeAvailable)
+                ? null
+                : () => unawaited(_save()),
             child: _saving
-                ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                : const Text('Save', style: TextStyle(color: AppTheme.primary, fontWeight: FontWeight.w700)),
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Text(
+                    'Save',
+                    style: TextStyle(
+                      color: AppTheme.primary,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
           ),
         ],
       ),
@@ -343,7 +372,10 @@ class _RuntimeEnvEditorScreenState extends State<RuntimeEnvEditorScreen> {
                   children: [
                     const Text(
                       'Edit runtime configuration',
-                      style: TextStyle(color: AppTheme.primary, fontWeight: FontWeight.w800),
+                      style: TextStyle(
+                        color: AppTheme.primary,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
                     const SizedBox(height: 8),
                     const Text(
@@ -352,26 +384,39 @@ class _RuntimeEnvEditorScreenState extends State<RuntimeEnvEditorScreen> {
                       'For safety, this screen NEVER shows stored values. It only shows which variables exist, '
                       'and lets you override them.\n\n'
                       'Security note: values are still stored as plain text on disk. Avoid storing secrets here when possible.',
-                      style: TextStyle(color: AppTheme.textSecondary, fontSize: 12, height: 1.25),
+                      style: TextStyle(
+                        color: AppTheme.textSecondary,
+                        fontSize: 12,
+                        height: 1.25,
+                      ),
                     ),
                     const SizedBox(height: 10),
                     if (_path != null)
                       Text(
                         'Path: $_path',
-                        style: const TextStyle(color: AppTheme.textSecondary, fontSize: 11),
+                        style: const TextStyle(
+                          color: AppTheme.textSecondary,
+                          fontSize: 11,
+                        ),
                       ),
                     if (!runtimeAvailable) ...[
                       const SizedBox(height: 10),
                       const Text(
                         'Runtime env is not available on this platform.',
-                        style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+                        style: TextStyle(
+                          color: AppTheme.textSecondary,
+                          fontSize: 12,
+                        ),
                       ),
                     ],
                     if (_error != null) ...[
                       const SizedBox(height: 10),
                       Text(
                         _error!,
-                        style: const TextStyle(color: Colors.redAccent, fontSize: 12),
+                        style: const TextStyle(
+                          color: Colors.redAccent,
+                          fontSize: 12,
+                        ),
                       ),
                     ],
                   ],
@@ -387,13 +432,20 @@ class _RuntimeEnvEditorScreenState extends State<RuntimeEnvEditorScreen> {
                     children: [
                       const Text(
                         'Secret keys are configured',
-                        style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.w900),
+                        style: TextStyle(
+                          color: Colors.redAccent,
+                          fontWeight: FontWeight.w900,
+                        ),
                       ),
                       const SizedBox(height: 8),
                       const Text(
                         'This file is stored in plain text in app storage. Consider removing secret keys from here and using safer options (like build-time defines) when possible.\n\n'
                         'Values are hidden, but the presence of these keys was detected.',
-                        style: TextStyle(color: AppTheme.textSecondary, fontSize: 12, height: 1.25),
+                        style: TextStyle(
+                          color: AppTheme.textSecondary,
+                          fontSize: 12,
+                          height: 1.25,
+                        ),
                       ),
                       const SizedBox(height: 10),
                       Wrap(
@@ -412,7 +464,11 @@ class _RuntimeEnvEditorScreenState extends State<RuntimeEnvEditorScreen> {
                                       }
                                     });
                                   },
-                            icon: const Icon(LucideIcons.trash2, size: 16, color: Colors.redAccent),
+                            icon: const Icon(
+                              LucideIcons.trash2,
+                              size: 16,
+                              color: Colors.redAccent,
+                            ),
                             label: const Text('Remove secret keys'),
                             style: OutlinedButton.styleFrom(
                               foregroundColor: Colors.redAccent,
@@ -434,67 +490,81 @@ class _RuntimeEnvEditorScreenState extends State<RuntimeEnvEditorScreen> {
                         height: 160,
                         child: Padding(
                           padding: EdgeInsets.all(14),
-                          child: PremiumSkeletonColumn(lines: 6, lineHeight: 11, gap: 10),
+                          child: PremiumSkeletonColumn(
+                            lines: 6,
+                            lineHeight: 11,
+                            gap: 10,
+                          ),
                         ),
                       )
                     : (!runtimeAvailable)
-                        ? const Padding(
-                            padding: EdgeInsets.all(14),
-                            child: Text(
-                              'Not available on this platform.',
-                              style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
-                            ),
-                          )
-                        : Padding(
-                            padding: const EdgeInsets.all(14),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                _KeySection(
-                                  title: 'Public keys',
-                                  subtitle: 'These are configuration keys. Values are hidden; set an override to change.',
-                                  keys: _publicKeys,
-                                  isSecret: false,
-                                  stored: _stored,
-                                  overrides: _overrides,
-                                  clearKeys: _clearKeys,
-                                  removeKeys: _removeKeys,
-                                  onChanged: _setOverrideDraft,
-                                  onToggleClear: _toggleClear,
-                                  onToggleRemove: _toggleRemove,
-                                  enabled: !_saving,
-                                ),
-                                const SizedBox(height: 14),
-                                _KeySection(
-                                  title: 'Secret keys',
-                                  subtitle: 'Avoid storing secrets in runtime env. Overrides are masked while typing.',
-                                  keys: _secretKeys,
-                                  isSecret: true,
-                                  stored: _stored,
-                                  overrides: _overrides,
-                                  clearKeys: _clearKeys,
-                                  removeKeys: _removeKeys,
-                                  onChanged: _setOverrideDraft,
-                                  onToggleClear: _toggleClear,
-                                  onToggleRemove: _toggleRemove,
-                                  enabled: !_saving,
-                                ),
-                                const SizedBox(height: 14),
-                                _CustomKeysSection(
-                                  keys: _customKeysForUi(),
-                                  stored: _stored,
-                                  overrides: _overrides,
-                                  clearKeys: _clearKeys,
-                                  removeKeys: _removeKeys,
-                                  onChanged: _setOverrideDraft,
-                                  onToggleClear: _toggleClear,
-                                  onToggleRemove: _toggleRemove,
-                                  onAddPressed: _saving ? null : () => unawaited(_addCustomVariableDialog()),
-                                  enabled: !_saving,
-                                ),
-                              ],
-                            ),
+                    ? const Padding(
+                        padding: EdgeInsets.all(14),
+                        child: Text(
+                          'Not available on this platform.',
+                          style: TextStyle(
+                            color: AppTheme.textSecondary,
+                            fontSize: 12,
                           ),
+                        ),
+                      )
+                    : Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            _KeySection(
+                              key: const ValueKey('runtime-env-public-section'),
+                              title: 'Public keys',
+                              subtitle:
+                                  'These are configuration keys. Values are hidden; set an override to change.',
+                              keys: _publicKeys,
+                              isSecret: false,
+                              stored: _stored,
+                              overrides: _overrides,
+                              clearKeys: _clearKeys,
+                              removeKeys: _removeKeys,
+                              onChanged: _setOverrideDraft,
+                              onToggleClear: _toggleClear,
+                              onToggleRemove: _toggleRemove,
+                              enabled: !_saving,
+                            ),
+                            const SizedBox(height: 14),
+                            _KeySection(
+                              key: const ValueKey('runtime-env-secret-section'),
+                              title: 'Secret keys',
+                              subtitle:
+                                  'Avoid storing secrets in runtime env. Overrides are masked while typing.',
+                              keys: _secretKeys,
+                              isSecret: true,
+                              stored: _stored,
+                              overrides: _overrides,
+                              clearKeys: _clearKeys,
+                              removeKeys: _removeKeys,
+                              onChanged: _setOverrideDraft,
+                              onToggleClear: _toggleClear,
+                              onToggleRemove: _toggleRemove,
+                              enabled: !_saving,
+                            ),
+                            const SizedBox(height: 14),
+                            _CustomKeysSection(
+                              key: const ValueKey('runtime-env-custom-section'),
+                              keys: _customKeysForUi(),
+                              stored: _stored,
+                              overrides: _overrides,
+                              clearKeys: _clearKeys,
+                              removeKeys: _removeKeys,
+                              onChanged: _setOverrideDraft,
+                              onToggleClear: _toggleClear,
+                              onToggleRemove: _toggleRemove,
+                              onAddPressed: _saving
+                                  ? null
+                                  : () => unawaited(_addCustomVariableDialog()),
+                              enabled: !_saving,
+                            ),
+                          ],
+                        ),
+                      ),
               ),
             ],
           ),
@@ -539,9 +609,22 @@ class _KeySection extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(title, style: const TextStyle(color: AppTheme.primary, fontWeight: FontWeight.w800)),
+        Text(
+          title,
+          style: const TextStyle(
+            color: AppTheme.primary,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
         const SizedBox(height: 6),
-        Text(subtitle, style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12, height: 1.25)),
+        Text(
+          subtitle,
+          style: const TextStyle(
+            color: AppTheme.textSecondary,
+            fontSize: 12,
+            height: 1.25,
+          ),
+        ),
         const SizedBox(height: 10),
         for (final key in keys) ...[
           _KeyRow(
@@ -598,7 +681,13 @@ class _CustomKeysSection extends StatelessWidget {
         Row(
           children: [
             const Expanded(
-              child: Text('Custom keys', style: TextStyle(color: AppTheme.primary, fontWeight: FontWeight.w800)),
+              child: Text(
+                'Custom keys',
+                style: TextStyle(
+                  color: AppTheme.primary,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
             ),
             OutlinedButton.icon(
               onPressed: onAddPressed,
@@ -614,7 +703,11 @@ class _CustomKeysSection extends StatelessWidget {
         const SizedBox(height: 6),
         const Text(
           'Keys detected in your runtime env file that are not in the public/secret lists. Values are hidden.',
-          style: TextStyle(color: AppTheme.textSecondary, fontSize: 12, height: 1.25),
+          style: TextStyle(
+            color: AppTheme.textSecondary,
+            fontSize: 12,
+            height: 1.25,
+          ),
         ),
         const SizedBox(height: 10),
         if (keys.isEmpty)
@@ -710,12 +803,16 @@ class _KeyRow extends StatelessWidget {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 decoration: BoxDecoration(
-                  border: Border.all(color: statusColor.withOpacity(0.7)),
+                  border: Border.all(color: statusColor.withValues(alpha: 0.7)),
                   borderRadius: BorderRadius.circular(999),
                 ),
                 child: Text(
                   status,
-                  style: TextStyle(color: statusColor, fontSize: 11, fontWeight: FontWeight.w800),
+                  style: TextStyle(
+                    color: statusColor,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
               ),
             ],
@@ -740,7 +837,10 @@ class _KeyRow extends StatelessWidget {
             children: [
               OutlinedButton.icon(
                 onPressed: enabled ? onToggleClear : null,
-                icon: Icon(markedClear ? LucideIcons.rotateCcw : LucideIcons.eraser, size: 16),
+                icon: Icon(
+                  markedClear ? LucideIcons.rotateCcw : LucideIcons.eraser,
+                  size: 16,
+                ),
                 label: Text(markedClear ? 'Undo clear' : 'Clear stored'),
                 style: OutlinedButton.styleFrom(
                   foregroundColor: AppTheme.textSecondary,
@@ -749,7 +849,10 @@ class _KeyRow extends StatelessWidget {
               ),
               OutlinedButton.icon(
                 onPressed: enabled ? onToggleRemove : null,
-                icon: Icon(markedRemove ? LucideIcons.rotateCcw : LucideIcons.trash2, size: 16),
+                icon: Icon(
+                  markedRemove ? LucideIcons.rotateCcw : LucideIcons.trash2,
+                  size: 16,
+                ),
                 label: Text(markedRemove ? 'Undo remove' : 'Remove key'),
                 style: OutlinedButton.styleFrom(
                   foregroundColor: Colors.redAccent,

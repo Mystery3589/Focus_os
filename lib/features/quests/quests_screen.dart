@@ -26,6 +26,7 @@ import '../../shared/services/quest_sorting_service.dart';
 import '../../shared/services/haptics_service.dart';
 import '../../shared/providers/device_identity_provider.dart';
 import '../../shared/services/quests_view_prefs.dart';
+import '../../shared/services/mission_action_resolver.dart';
 
 class QuestsScreen extends ConsumerStatefulWidget {
   /// Optional initial domain view for deep-links.
@@ -384,18 +385,46 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerPr
       builder: (dialogContext) {
         return StatefulBuilder(
           builder: (dialogContext, setLocalState) {
+            final screenW = MediaQuery.sizeOf(dialogContext).width;
+            final maxDialogW = screenW >= 900
+                ? 660.0
+                : screenW >= 720
+                    ? 600.0
+                    : 520.0;
+
+            final fieldBorder = OutlineInputBorder(
+              borderRadius: BorderRadius.circular(10),
+              borderSide: BorderSide(color: AppTheme.borderColor, width: 1.35),
+            );
+
+            InputDecoration fieldDecoration(String label) {
+              return InputDecoration(
+                labelText: label,
+                labelStyle: const TextStyle(color: AppTheme.textSecondary),
+                filled: true,
+                fillColor: AppTheme.background,
+                border: fieldBorder,
+                enabledBorder: fieldBorder,
+                focusedBorder: fieldBorder.copyWith(
+                  borderSide: BorderSide(color: AppTheme.primary, width: 1.55),
+                ),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+              );
+            }
+
             return AlertDialog(
               backgroundColor: AppTheme.cardBg,
+              insetPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 18),
               shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(8),
-                side: BorderSide(color: AppTheme.borderColor),
+                borderRadius: BorderRadius.circular(10),
+                side: BorderSide(color: AppTheme.borderColor, width: 1.35),
               ),
               title: const Text(
                 'Sort & Filters',
                 style: TextStyle(color: AppTheme.primary, fontWeight: FontWeight.bold),
               ),
               content: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 520),
+                constraints: BoxConstraints(maxWidth: maxDialogW),
                 child: SingleChildScrollView(
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
@@ -418,13 +447,8 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerPr
                                 child: DropdownButtonFormField<String>(
                                   initialValue: tmpSortFields[idx],
                                   dropdownColor: AppTheme.background,
-                                  decoration: InputDecoration(
-                                    labelText: idx == 0 ? 'Primary' : (idx == 1 ? 'Secondary' : (idx == 2 ? 'Tertiary' : 'Quaternary')),
-                                    labelStyle: const TextStyle(color: AppTheme.textSecondary),
-                                    filled: true,
-                                    fillColor: AppTheme.background,
-                                    border: const OutlineInputBorder(borderSide: BorderSide(color: AppTheme.borderColor)),
-                                    enabledBorder: const OutlineInputBorder(borderSide: BorderSide(color: AppTheme.borderColor)),
+                                  decoration: fieldDecoration(
+                                    idx == 0 ? 'Primary' : (idx == 1 ? 'Secondary' : (idx == 2 ? 'Tertiary' : 'Quaternary')),
                                   ),
                                   style: const TextStyle(color: AppTheme.textPrimary),
                                   items: const [
@@ -446,7 +470,7 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerPr
                               DropdownButton<bool>(
                                 value: tmpSortAsc[idx],
                                 dropdownColor: AppTheme.background,
-                                underline: Container(height: 1, color: AppTheme.borderColor),
+                                underline: Container(height: 2, color: AppTheme.borderColor),
                                 items: const [
                                   DropdownMenuItem(value: false, child: Text('Desc', style: TextStyle(color: AppTheme.textPrimary))),
                                   DropdownMenuItem(value: true, child: Text('Asc', style: TextStyle(color: AppTheme.textPrimary))),
@@ -468,14 +492,7 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerPr
                       DropdownButtonFormField<String?>(
                         initialValue: tmpSkillFilterId,
                         dropdownColor: AppTheme.background,
-                        decoration: const InputDecoration(
-                          labelText: 'Skill',
-                          labelStyle: TextStyle(color: AppTheme.textSecondary),
-                          filled: true,
-                          fillColor: AppTheme.background,
-                          border: OutlineInputBorder(borderSide: BorderSide(color: AppTheme.borderColor)),
-                          enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: AppTheme.borderColor)),
-                        ),
+                        decoration: fieldDecoration('Skill'),
                         style: const TextStyle(color: AppTheme.textPrimary),
                         items: [
                           const DropdownMenuItem<String?>(value: null, child: Text('All skills')),
@@ -489,14 +506,7 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerPr
                       DropdownButtonFormField<String>(
                         initialValue: tmpStatusFilter,
                         dropdownColor: AppTheme.background,
-                        decoration: const InputDecoration(
-                          labelText: 'Status (active tab)',
-                          labelStyle: TextStyle(color: AppTheme.textSecondary),
-                          filled: true,
-                          fillColor: AppTheme.background,
-                          border: OutlineInputBorder(borderSide: BorderSide(color: AppTheme.borderColor)),
-                          enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: AppTheme.borderColor)),
-                        ),
+                        decoration: fieldDecoration('Status (active tab)'),
                         style: const TextStyle(color: AppTheme.textPrimary),
                         items: const [
                           DropdownMenuItem(value: 'all', child: Text('All')),
@@ -514,14 +524,7 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerPr
                       DropdownButtonFormField<String>(
                         initialValue: tmpTypeFilter,
                         dropdownColor: AppTheme.background,
-                        decoration: const InputDecoration(
-                          labelText: 'Task type',
-                          labelStyle: TextStyle(color: AppTheme.textSecondary),
-                          filled: true,
-                          fillColor: AppTheme.background,
-                          border: OutlineInputBorder(borderSide: BorderSide(color: AppTheme.borderColor)),
-                          enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: AppTheme.borderColor)),
-                        ),
+                        decoration: fieldDecoration('Task type'),
                         style: const TextStyle(color: AppTheme.textPrimary),
                         items: const [
                           DropdownMenuItem(value: 'all', child: Text('All')),
@@ -543,14 +546,7 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerPr
                             child: DropdownButtonFormField<String>(
                               initialValue: tmpDifficultyFilter,
                               dropdownColor: AppTheme.background,
-                              decoration: const InputDecoration(
-                                labelText: 'Difficulty',
-                                labelStyle: TextStyle(color: AppTheme.textSecondary),
-                                filled: true,
-                                fillColor: AppTheme.background,
-                                border: OutlineInputBorder(borderSide: BorderSide(color: AppTheme.borderColor)),
-                                enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: AppTheme.borderColor)),
-                              ),
+                              decoration: fieldDecoration('Difficulty'),
                               style: const TextStyle(color: AppTheme.textPrimary),
                               items: const [
                                 DropdownMenuItem(value: 'all', child: Text('All')),
@@ -571,14 +567,7 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerPr
                             child: DropdownButtonFormField<String>(
                               initialValue: tmpPriorityFilter,
                               dropdownColor: AppTheme.background,
-                              decoration: const InputDecoration(
-                                labelText: 'Priority',
-                                labelStyle: TextStyle(color: AppTheme.textSecondary),
-                                filled: true,
-                                fillColor: AppTheme.background,
-                                border: OutlineInputBorder(borderSide: BorderSide(color: AppTheme.borderColor)),
-                                enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: AppTheme.borderColor)),
-                              ),
+                              decoration: fieldDecoration('Priority'),
                               style: const TextStyle(color: AppTheme.textPrimary),
                               items: const [
                                 DropdownMenuItem(value: 'all', child: Text('All')),
@@ -600,6 +589,7 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerPr
                   ),
                 ),
               ),
+              actionsPadding: const EdgeInsets.fromLTRB(18, 4, 18, 14),
               actions: [
                 TextButton(
                   onPressed: () {
@@ -833,8 +823,7 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerPr
     final before = session;
     ref.read(userProvider.notifier).abandonMission(before.id);
 
-    final messenger = ScaffoldMessenger.of(context);
-    messenger.hideCurrentSnackBar();
+    ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
     AppToast.show(
       context,
       message: toastMessage,
@@ -1603,8 +1592,8 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerPr
           session?.deviceId != null &&
           session!.deviceId != myDeviceId;
 
-        final anyOpen = blockingSession != null;
-        final isOtherMissionOpen = anyOpen && blockingSession.questId != quest.id;
+        // NOTE: primary CTA logic (Start/Resume/Locked/etc.) is centralized in
+        // MissionActionResolver so the list and details popup behave identically.
 
         String? statusLabel;
         Color? statusColor;
@@ -1624,24 +1613,13 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerPr
           statusColor = Colors.redAccent;
         }
 
-        String startLabel = 'Start Focus';
-        IconData startIcon = LucideIcons.play;
-        if (ownedByOtherDevice) {
-          startLabel = 'Continue here';
-          startIcon = LucideIcons.arrowRight;
-        } else if (isRunning) {
-          startLabel = 'Open Focus';
-          startIcon = LucideIcons.externalLink;
-        } else if (isPaused) {
-          startLabel = 'Resume Focus';
-          startIcon = LucideIcons.play;
-        } else if (isOtherMissionOpen) {
-          startLabel = 'Locked';
-          startIcon = LucideIcons.lock;
-        } else if (isAbandoned) {
-          startLabel = 'Rejoin';
-          startIcon = LucideIcons.play;
-        }
+        final primaryCta = MissionActionResolver.primaryCta(
+          quest: quest,
+          allowStart: allowStart,
+          myDeviceId: myDeviceId,
+          sessionForQuest: session,
+          blockingSession: blockingSession,
+        );
 
         final dueMs = quest.dueDateMs;
         bool showOverdue = false;
@@ -1748,53 +1726,59 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> with SingleTickerPr
                     ? () => showMissionDialog(context, ref, quest: quest)
                     : null,
             onDelete: selectionActive ? null : () => _showDeleteConfirmation(context, quest.id),
-            startLabel: startLabel,
-            startIcon: startIcon,
+            startLabel: primaryCta.label,
+            startIcon: primaryCta.icon,
             onStart: selectionActive
                 ? null
                 : isActive && allowStart
                 ? () {
-                    if (isOtherMissionOpen) {
-                      final title = blockingQuest?.title ?? 'a mission';
-                      AppToast.show(
-                        context,
-                        message: 'Finish/resume $title before starting another mission.',
-                      );
-                      context.go('/focus?missionId=${blockingSession.questId}');
-                      return;
-                    }
-
-                    if (ownedByOtherDevice) {
-                      // Take over the running session and open Focus.
-                      if (session != null) {
-                        unawaited(ref.read(userProvider.notifier).continueOpenSessionOnThisDevice(session.id));
-                      }
-                      context.go('/focus?missionId=${quest.id}');
-                      return;
-                    }
-
-                    if (isRunning) {
-                      context.go('/focus?missionId=${quest.id}');
-                      return;
-                    }
-
-                    final focusSettings = ref.read(userProvider).focus.settings;
-                    ref.read(userProvider.notifier).updateFocusSettings(
-                          focusSettings.copyWith(mode: 'stopwatch'),
+                    switch (primaryCta.kind) {
+                      case MissionPrimaryCtaKind.disabled:
+                        if (primaryCta.disabledReason != null) {
+                          AppToast.show(context, message: primaryCta.disabledReason!);
+                        }
+                        return;
+                      case MissionPrimaryCtaKind.openBlockingMission:
+                        final title = blockingQuest?.title ?? 'a mission';
+                        AppToast.show(
+                          context,
+                          message: 'Finish/resume $title before starting another mission.',
                         );
-                    unawaited(HapticsService.playStart(enabled: ref.read(userProvider).ui.hapticsEnabled));
-                    final ok = ref.read(userProvider.notifier).startFocus(quest.id);
-                    if (!ok) {
-                      AppToast.show(
-                        context,
-                        message: 'You already have a paused/running mission.',
-                      );
-                      if (blockingSession != null) {
-                        context.go('/focus?missionId=${blockingSession.questId}');
-                      }
-                      return;
+                        final id = primaryCta.blockingQuestId;
+                        if (id != null) {
+                          context.go('/focus?missionId=$id');
+                        }
+                        return;
+                      case MissionPrimaryCtaKind.takeoverAndOpenFocus:
+                        final sid = primaryCta.sessionId;
+                        if (sid != null) {
+                          unawaited(ref.read(userProvider.notifier).continueOpenSessionOnThisDevice(sid));
+                        }
+                        context.go('/focus?missionId=${quest.id}');
+                        return;
+                      case MissionPrimaryCtaKind.openFocus:
+                        context.go('/focus?missionId=${quest.id}');
+                        return;
+                      case MissionPrimaryCtaKind.startOrResumeAndOpenFocus:
+                        final focusSettings = ref.read(userProvider).focus.settings;
+                        ref.read(userProvider.notifier).updateFocusSettings(
+                              focusSettings.copyWith(mode: 'stopwatch'),
+                            );
+                        unawaited(HapticsService.playStart(enabled: ref.read(userProvider).ui.hapticsEnabled));
+                        final ok = ref.read(userProvider.notifier).startFocus(quest.id);
+                        if (!ok) {
+                          AppToast.show(
+                            context,
+                            message: 'You already have a paused/running mission.',
+                          );
+                          if (blockingSession != null) {
+                            context.go('/focus?missionId=${blockingSession.questId}');
+                          }
+                          return;
+                        }
+                        context.go('/focus?missionId=${quest.id}');
+                        return;
                     }
-                    context.go('/focus?missionId=${quest.id}');
                   }
                 : null,
             onAbandon: selectionActive

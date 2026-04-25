@@ -12,6 +12,7 @@ import '../../config/theme.dart';
 import '../../shared/models/workout.dart';
 import '../../shared/providers/user_provider.dart';
 import '../../shared/services/workout_plan_service.dart';
+import '../../shared/widgets/app_toast.dart';
 import '../../shared/widgets/ai_inbox_bell_action.dart';
 import '../../shared/widgets/cyber_button.dart';
 import '../../shared/widgets/cyber_card.dart';
@@ -780,20 +781,18 @@ class WorkoutScreen extends ConsumerWidget {
     Future<void> copyJson() async {
       await Clipboard.setData(ClipboardData(text: json));
       if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Workout history JSON copied to clipboard.')),
-      );
+      AppToast.show(context, message: 'Workout history JSON copied to clipboard.');
     }
 
     Future<void> copyCsv() async {
       await Clipboard.setData(ClipboardData(text: csv));
       if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Workout history CSV copied to clipboard.')),
-      );
+      AppToast.show(context, message: 'Workout history CSV copied to clipboard.');
     }
 
     Future<void> importJson() async {
+      // Use the screen context for toasts; dialog contexts may unmount after pop.
+      final toastContext = context;
       final controller = TextEditingController();
       String? error;
 
@@ -873,19 +872,14 @@ class WorkoutScreen extends ConsumerWidget {
 
                       final msg = 'Imported workout history: +${res.addedCompletions} workouts'
                           '${res.addedWeights > 0 ? ', +${res.addedWeights} weights' : ''}.';
-                      final messenger = ScaffoldMessenger.of(context);
-                      messenger.hideCurrentSnackBar();
-                      messenger.showSnackBar(
-                        SnackBar(
-                          content: Text(msg),
-                          duration: const Duration(seconds: 8),
-                          action: SnackBarAction(
-                            label: 'Undo',
-                            onPressed: () {
-                              unawaited(notifier.importUserStatsJson(localBefore));
-                            },
-                          ),
-                        ),
+                      AppToast.show(
+                        toastContext,
+                        message: msg,
+                        actionLabel: 'Undo',
+                        onAction: () {
+                          unawaited(notifier.importUserStatsJson(localBefore));
+                        },
+                        duration: const Duration(seconds: 8),
                       );
                     },
                     style: ElevatedButton.styleFrom(backgroundColor: AppTheme.primary, foregroundColor: Colors.black),

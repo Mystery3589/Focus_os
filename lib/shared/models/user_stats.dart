@@ -10,6 +10,7 @@ import 'workout.dart';
 import 'principle.dart';
 import 'principle_event.dart';
 import 'wellbeing_state.dart';
+import 'finance.dart';
 
 class _Unset {
   const _Unset();
@@ -516,6 +517,8 @@ class UserStats {
   final List<PrincipleEvent> principleEvents;
   final WorkoutState workout;
 
+  final FinanceState finance;
+
   final List<NoteEntry> notes;
   final List<DiaryEntry> diary;
   final List<CustomAchievement> customAchievements;
@@ -558,6 +561,8 @@ class UserStats {
     required this.principles,
     required this.principleEvents,
     required this.workout,
+
+    required this.finance,
     required this.notes,
     required this.diary,
     required this.customAchievements,
@@ -606,6 +611,8 @@ class UserStats {
       principles: const [],
       principleEvents: const [],
       workout: WorkoutState.initial(),
+
+      finance: FinanceState.initial(),
       notes: const [],
       diary: const [],
       customAchievements: const [],
@@ -716,6 +723,10 @@ class UserStats {
         ? UiSettings.fromJson(Map<String, dynamic>.from(json['ui'] as Map))
         : UiSettings.defaults;
 
+    final finance = json['finance'] is Map
+      ? FinanceState.fromJson(Map<String, dynamic>.from(json['finance'] as Map))
+      : FinanceState.initial();
+
     final loadedMaxFatigue = (json['maxFatigue'] is num
         ? (json['maxFatigue'] as num).toInt()
         : (json['maxFatigue'] as int?)) ??
@@ -767,6 +778,7 @@ class UserStats {
       principles: principles,
       principleEvents: principleEvents,
       workout: workout,
+      finance: finance,
       notes: notes,
       diary: diary,
       customAchievements: customAchievements,
@@ -812,6 +824,7 @@ class UserStats {
       'principles': principles.map((p) => p.toJson()).toList(),
       'principleEvents': principleEvents.map((e) => e.toJson()).toList(),
       'workout': workout.toJson(),
+      'finance': finance.toJson(),
       'notes': notes.map((n) => n.toJson()).toList(),
       'diary': diary.map((d) => d.toJson()).toList(),
       'customAchievements': customAchievements.map((a) => a.toJson()).toList(),
@@ -856,6 +869,7 @@ class UserStats {
     List<Principle>? principles,
     List<PrincipleEvent>? principleEvents,
     WorkoutState? workout,
+    FinanceState? finance,
     List<NoteEntry>? notes,
     List<DiaryEntry>? diary,
     List<CustomAchievement>? customAchievements,
@@ -898,6 +912,7 @@ class UserStats {
       principles: principles ?? this.principles,
       principleEvents: principleEvents ?? this.principleEvents,
       workout: workout ?? this.workout,
+      finance: finance ?? this.finance,
       notes: notes ?? this.notes,
       diary: diary ?? this.diary,
       customAchievements: customAchievements ?? this.customAchievements,

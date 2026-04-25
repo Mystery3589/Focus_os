@@ -553,26 +553,21 @@ class _HabitTrackerTabState extends ConsumerState<_HabitTrackerTab> {
   bool _sameDay(DateTime a, DateTime b) => a.year == b.year && a.month == b.month && a.day == b.day;
 
   void _showUndoSnackBar(Habit habit) {
-    final messenger = ScaffoldMessenger.of(context);
-    messenger.hideCurrentSnackBar();
-    messenger.showSnackBar(
-      SnackBar(
-        content: Text('Marked "${habit.title}" complete.'),
-        action: SnackBarAction(
-          label: 'Undo',
-          onPressed: () {
-            final ok = ref.read(userProvider.notifier).undoHabitCompletionToday(habit.id);
-            if (!ok) {
-              AppToast.show(
-                context,
-                message: 'Undo expired (you can only undo today within a few minutes).',
-                icon: LucideIcons.info,
-              );
-            }
-          },
-        ),
-        duration: const Duration(seconds: 6),
-      ),
+    AppToast.show(
+      context,
+      message: 'Marked "${habit.title}" complete.',
+      actionLabel: 'Undo',
+      onAction: () {
+        final ok = ref.read(userProvider.notifier).undoHabitCompletionToday(habit.id);
+        if (!ok) {
+          AppToast.show(
+            context,
+            message: 'Undo expired (you can only undo today within a few minutes).',
+            icon: LucideIcons.info,
+          );
+        }
+      },
+      duration: const Duration(seconds: 6),
     );
   }
 

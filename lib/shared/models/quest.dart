@@ -1,3 +1,4 @@
+import 'mission_workout_plan.dart';
 
 class Quest {
   final String id;
@@ -19,6 +20,12 @@ class Quest {
   /// If null/unknown, the mission is considered "uncategorized" and will
   /// still appear in the "All" view.
   final String? domain;
+
+  /// Optional structured workout plan for Body missions.
+  ///
+  /// This is stored in backups/sync payloads and rendered in the mission
+  /// details panel. It is independent from the separate Workout feature.
+  final MissionWorkoutPlan? workoutPlan;
   /// Optional SkillGoal id this mission belongs to.
   final String? skillId;
   final int? startDateMs;
@@ -50,6 +57,7 @@ class Quest {
     required this.active,
     required this.completed,
     this.domain,
+    this.workoutPlan,
     this.skillId,
     this.startDateMs,
     this.dueDateMs,
@@ -79,6 +87,9 @@ class Quest {
       active: json['active'],
       completed: json['completed'],
       domain: json['domain'],
+      workoutPlan: json['workoutPlan'] is Map
+          ? MissionWorkoutPlan.fromJson(Map<String, dynamic>.from(json['workoutPlan']))
+          : null,
       skillId: json['skillId'],
         startDateMs: json['startDateMs'],
         dueDateMs: json['dueDateMs'],
@@ -109,6 +120,7 @@ class Quest {
       'active': active,
       'completed': completed,
       'domain': domain,
+      'workoutPlan': workoutPlan?.toJson(),
       'skillId': skillId,
       'startDateMs': startDateMs,
       'dueDateMs': dueDateMs,
@@ -138,6 +150,7 @@ class Quest {
     bool? active,
     bool? completed,
     String? domain,
+    MissionWorkoutPlan? workoutPlan,
     String? skillId,
     int? startDateMs,
     int? dueDateMs,
@@ -165,6 +178,7 @@ class Quest {
       active: active ?? this.active,
       completed: completed ?? this.completed,
       domain: domain ?? this.domain,
+      workoutPlan: workoutPlan ?? this.workoutPlan,
       skillId: skillId ?? this.skillId,
       startDateMs: startDateMs ?? this.startDateMs,
       dueDateMs: dueDateMs ?? this.dueDateMs,

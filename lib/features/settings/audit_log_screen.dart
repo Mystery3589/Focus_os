@@ -7,6 +7,7 @@ import 'package:lucide_icons/lucide_icons.dart';
 
 import '../../config/theme.dart';
 import '../../shared/services/audit_log_service.dart';
+import '../../shared/widgets/app_toast.dart';
 import '../../shared/widgets/ai_inbox_bell_action.dart';
 import '../../shared/widgets/cyber_card.dart';
 import '../../shared/widgets/page_entrance.dart';
@@ -68,9 +69,7 @@ class _AuditLogScreenState extends State<AuditLogScreen> {
     await Clipboard.setData(ClipboardData(text: text));
 
     if (!mounted) return;
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    messenger?.hideCurrentSnackBar();
-    messenger?.showSnackBar(const SnackBar(content: Text('Audit log copied to clipboard.')));
+    AppToast.show(context, message: 'Audit log copied to clipboard.');
   }
 
   Future<void> _confirmAndClear() async {
@@ -109,9 +108,7 @@ class _AuditLogScreenState extends State<AuditLogScreen> {
     await _reload();
 
     if (!mounted) return;
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    messenger?.hideCurrentSnackBar();
-    messenger?.showSnackBar(const SnackBar(content: Text('Audit log cleared.')));
+    AppToast.show(context, message: 'Audit log cleared.');
   }
 
   @override

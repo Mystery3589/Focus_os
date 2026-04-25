@@ -7,6 +7,7 @@ import '../../config/theme.dart';
 import '../models/habit.dart';
 import '../providers/user_provider.dart';
 import '../services/habit_export_service.dart';
+import 'app_toast.dart';
 import 'cyber_card.dart';
 
 Future<void> showHabitDetailsPanel(
@@ -276,14 +277,7 @@ class _HabitDetailsSurface extends StatelessWidget {
     Future<void> copyToClipboard(String text, {required String toast}) async {
       await Clipboard.setData(ClipboardData(text: text));
       if (!context.mounted) return;
-      final messenger = ScaffoldMessenger.maybeOf(context);
-      messenger?.hideCurrentSnackBar();
-      messenger?.showSnackBar(
-        SnackBar(
-          content: Text(toast),
-          duration: const Duration(seconds: 2),
-        ),
-      );
+      AppToast.show(context, message: toast, duration: const Duration(seconds: 2));
     }
 
     Future<void> copySummary() async {
@@ -852,9 +846,7 @@ class _HabitNotesEditorState extends State<_HabitNotesEditor> {
     final cleaned = _controller.text.trim();
     widget.onSave(cleaned.isEmpty ? null : cleaned);
     setState(() => _dirty = false);
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Habit notes saved.')),
-    );
+    AppToast.show(context, message: 'Habit notes saved.');
   }
 
   void _clear() {

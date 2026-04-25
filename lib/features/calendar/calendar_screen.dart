@@ -22,6 +22,7 @@ import '../../shared/widgets/page_entrance.dart';
 import '../../shared/widgets/page_container.dart';
 import '../../shared/widgets/cyber_icon_button.dart';
 import '../../shared/widgets/premium_chip.dart';
+import 'widgets/calendar_event_dialog.dart';
 
 class CalendarScreen extends ConsumerStatefulWidget {
   const CalendarScreen({super.key});
@@ -107,7 +108,11 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
     }
 
     setState(() => _refreshingOnlineCalendars = true);
-    AppToast.show(context, message: 'Refreshing online calendars…', duration: const Duration(seconds: 2));
+    AppToast.show(
+      context,
+      message: 'Refreshing online calendars...',
+      duration: const Duration(seconds: 2),
+    );
 
     try {
       if (only == null) {
@@ -396,11 +401,11 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
   }) {
     final items = _applyFilters(
       _itemsForDay(
-      day: day,
-      userEvents: userEvents,
-      quests: quests,
-      onlineEvents: onlineEvents,
-      festivals: festivals,
+        day: day,
+        userEvents: userEvents,
+        quests: quests,
+        onlineEvents: onlineEvents,
+        festivals: festivals,
       ),
     );
     return items.length;
@@ -412,6 +417,13 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
     return '$h:$m';
   }
 
+  String _formatDateTime(DateTime dt) {
+    final y = dt.year.toString().padLeft(4, '0');
+    final mo = dt.month.toString().padLeft(2, '0');
+    final d = dt.day.toString().padLeft(2, '0');
+    return '$y-$mo-$d ${_formatTime(dt)}';
+  }
+
   @override
   Widget build(BuildContext context) {
     final userStats = ref.watch(userProvider);
@@ -421,16 +433,19 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
     final festivalsForSelectedMonth = _festivalService.forMonth(selected);
     final festivalsForFocusedMonth = _festivalService.forMonth(_focusedDay);
 
+    final onlineEvents = _onlineEventsYear == _focusedDay.year ? _onlineEvents : const <OnlineFestivalInstance>[];
+
     final allItems = _itemsForDay(
       day: selected,
       userEvents: userStats.userEvents,
       quests: userStats.quests,
-      onlineEvents: _onlineEvents,
+      onlineEvents: onlineEvents,
       festivals: festivalsForSelectedMonth,
     );
     final items = _applyFilters(allItems);
 
     final itemsByDayKey = <int, int>{};
+
     // Precompute counts for markers (current month range).
     final first = DateTime(_focusedDay.year, _focusedDay.month, 1);
     final last = DateTime(_focusedDay.year, _focusedDay.month + 1, 0);
@@ -439,7 +454,7 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
         day: d,
         userEvents: userStats.userEvents,
         quests: userStats.quests,
-        onlineEvents: _onlineEvents,
+        onlineEvents: onlineEvents,
         festivals: festivalsForFocusedMonth,
       );
       if (count > 0) itemsByDayKey[_dayKey(d)] = count;
@@ -460,7 +475,7 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
             tooltip: 'Add event',
             iconData: LucideIcons.plus,
             emphasized: true,
-            onPressed: () => _openEventDialog(initialDay: selected),
+            onPressed: () => showCalendarEventDialog(context, ref, initialDay: selected),
           ),
         ],
       ),
@@ -471,274 +486,272 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-              CyberCard(
-                padding: const EdgeInsets.all(14),
-                child: TableCalendar(
-                  firstDay: DateTime.utc(2020, 1, 1),
-                  lastDay: DateTime.utc(2100, 12, 31),
-                  focusedDay: _focusedDay,
-                  selectedDayPredicate: (day) => isSameDay(_selectedDay, day),
-                  onDaySelected: (selectedDay, focusedDay) {
-                    setState(() {
-                      _selectedDay = _dayStart(selectedDay);
-                      _focusedDay = focusedDay;
-                    });
-                  },
-                  onPageChanged: (focusedDay) {
-                    setState(() {
-                      _focusedDay = focusedDay;
-                    });
-
-                    if (_onlineEventsYear != focusedDay.year) {
-                      _loadOnlineEventsForYear(focusedDay.year);
-                    }
-                  },
-                  calendarStyle: CalendarStyle(
-                    todayDecoration: BoxDecoration(
-                      color: AppTheme.primary.withValues(alpha: 0.25),
-                      shape: BoxShape.circle,
-                    ),
-                    selectedDecoration: const BoxDecoration(
-                      color: AppTheme.primary,
-                      shape: BoxShape.circle,
-                    ),
-                    selectedTextStyle: const TextStyle(color: Colors.black, fontWeight: FontWeight.w800),
-                    weekendTextStyle: const TextStyle(color: AppTheme.textSecondary),
-                    defaultTextStyle: const TextStyle(color: AppTheme.textPrimary),
-                    outsideTextStyle: TextStyle(color: AppTheme.textSecondary.withValues(alpha: 0.5)),
-                  ),
-                  headerStyle: const HeaderStyle(
-                    formatButtonVisible: false,
-                    titleCentered: true,
-                    leftChevronIcon: Icon(LucideIcons.chevronLeft, color: AppTheme.textSecondary, size: 18),
-                    rightChevronIcon: Icon(LucideIcons.chevronRight, color: AppTheme.textSecondary, size: 18),
-                    titleTextStyle: TextStyle(color: AppTheme.textPrimary, fontWeight: FontWeight.w700),
-                  ),
-                  calendarBuilders: CalendarBuilders(
-                    markerBuilder: (context, day, events) {
-                      final k = _dayKey(day);
-                      final count = itemsByDayKey[k] ?? 0;
-                      if (count <= 0) return null;
-
-                      return Positioned(
-                        bottom: 1,
-                        child: Container(
-                          width: 18,
-                          height: 6,
-                          decoration: BoxDecoration(
-                            color: AppTheme.primary.withValues(alpha: 0.85),
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                        ),
-                      );
+                CyberCard(
+                  padding: const EdgeInsets.all(14),
+                  child: TableCalendar(
+                    firstDay: DateTime.utc(2020, 1, 1),
+                    lastDay: DateTime.utc(2100, 12, 31),
+                    focusedDay: _focusedDay,
+                    selectedDayPredicate: (day) => isSameDay(_selectedDay, day),
+                    onDaySelected: (selectedDay, focusedDay) {
+                      setState(() {
+                        _selectedDay = _dayStart(selectedDay);
+                        _focusedDay = focusedDay;
+                      });
                     },
-                  ),
-                ),
-              ),
-              const SizedBox(height: 14),
-              CyberCard(
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    LayoutBuilder(
-                      builder: (context, constraints) {
-                        final isNarrow = constraints.maxWidth < 520;
+                    onPageChanged: (focusedDay) {
+                      setState(() {
+                        _focusedDay = focusedDay;
+                      });
 
-                        final toggles = Wrap(
-                          spacing: 12,
-                          runSpacing: 6,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                CyberIconButton.icon(
-                                  tooltip: 'Add online calendar',
-                                  iconData: LucideIcons.plus,
-                                  onPressed: () => _openOnlineCalendarDialog(),
-                                ),
-                                const SizedBox(width: 8),
-                                CyberIconButton.icon(
-                                  tooltip: 'Refresh enabled calendars',
-                                  iconData: LucideIcons.refreshCcw,
-                                  onPressed: _refreshingOnlineCalendars ? null : () => _refreshOnlineCalendarsNow(),
-                                ),
-                              ],
+                      if (_onlineEventsYear != focusedDay.year) {
+                        _loadOnlineEventsForYear(focusedDay.year);
+                      }
+                    },
+                    calendarStyle: CalendarStyle(
+                      todayDecoration: BoxDecoration(
+                        color: AppTheme.primary.withValues(alpha: 0.25),
+                        shape: BoxShape.circle,
+                      ),
+                      selectedDecoration: const BoxDecoration(
+                        color: AppTheme.primary,
+                        shape: BoxShape.circle,
+                      ),
+                      selectedTextStyle: const TextStyle(color: Colors.black, fontWeight: FontWeight.w800),
+                      weekendTextStyle: const TextStyle(color: AppTheme.textSecondary),
+                      defaultTextStyle: const TextStyle(color: AppTheme.textPrimary),
+                      outsideTextStyle: TextStyle(color: AppTheme.textSecondary.withValues(alpha: 0.5)),
+                    ),
+                    headerStyle: const HeaderStyle(
+                      formatButtonVisible: false,
+                      titleCentered: true,
+                      leftChevronIcon: Icon(LucideIcons.chevronLeft, color: AppTheme.textSecondary, size: 18),
+                      rightChevronIcon: Icon(LucideIcons.chevronRight, color: AppTheme.textSecondary, size: 18),
+                      titleTextStyle: TextStyle(color: AppTheme.textPrimary, fontWeight: FontWeight.w700),
+                    ),
+                    calendarBuilders: CalendarBuilders(
+                      markerBuilder: (context, day, events) {
+                        final k = _dayKey(day);
+                        final count = itemsByDayKey[k] ?? 0;
+                        if (count <= 0) return null;
+
+                        return Positioned(
+                          bottom: 1,
+                          child: Container(
+                            width: 18,
+                            height: 6,
+                            decoration: BoxDecoration(
+                              color: AppTheme.primary.withValues(alpha: 0.85),
+                              borderRadius: BorderRadius.circular(999),
                             ),
-                            if (_onlineLinks.isEmpty)
-                              const Text(
-                                'No online calendars linked',
-                                style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
-                              )
-                            else
-                              ..._onlineLinks.map(
-                                (l) => Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                  decoration: BoxDecoration(
-                                    color: AppTheme.background.withValues(alpha: 0.25),
-                                    borderRadius: BorderRadius.circular(10),
-                                    border: Border.all(color: AppTheme.borderColor.withValues(alpha: 0.8)),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Switch(
-                                        value: l.enabled,
-                                        onChanged: (v) async {
-                                          await OnlineFestivalCalendarService.instance.upsertLink(l.copyWith(enabled: v));
-                                          await _loadOnlineCalendars();
-                                        },
-                                        activeThumbColor: AppTheme.primary,
-                                      ),
-                                      const SizedBox(width: 6),
-                                      ConstrainedBox(
-                                        constraints: const BoxConstraints(maxWidth: 220),
-                                        child: Text(
-                                          l.name,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12),
-                                        ),
-                                      ),
-                                      const SizedBox(width: 8),
-                                      IconButton(
-                                        tooltip: 'Edit',
-                                        icon: const Icon(LucideIcons.pencil, size: 16, color: AppTheme.textSecondary),
-                                        visualDensity: VisualDensity.compact,
-                                        padding: EdgeInsets.zero,
-                                        constraints: const BoxConstraints(),
-                                        onPressed: () => _openOnlineCalendarDialog(existing: l),
-                                      ),
-                                      const SizedBox(width: 10),
-                                      IconButton(
-                                        tooltip: 'Refresh',
-                                        icon: Icon(
-                                          LucideIcons.refreshCcw,
-                                          size: 16,
-                                          color: _refreshingOnlineCalendars
-                                              ? AppTheme.textSecondary.withValues(alpha: 0.5)
-                                              : AppTheme.textSecondary,
-                                        ),
-                                        visualDensity: VisualDensity.compact,
-                                        padding: EdgeInsets.zero,
-                                        constraints: const BoxConstraints(),
-                                        onPressed: _refreshingOnlineCalendars ? null : () => _refreshOnlineCalendarsNow(only: l),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                          ],
-                        );
-
-                        final dateText = Text(
-                          '${selected.year}-${selected.month.toString().padLeft(2, '0')}-${selected.day.toString().padLeft(2, '0')}',
-                          overflow: TextOverflow.ellipsis,
-                          maxLines: 1,
-                          style: const TextStyle(color: AppTheme.primary, fontWeight: FontWeight.bold),
-                        );
-
-                        if (isNarrow) {
-                          return Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Row(
-                                children: [
-                                  const Icon(LucideIcons.calendarDays, color: AppTheme.primary, size: 18),
-                                  const SizedBox(width: 10),
-                                  Expanded(child: dateText),
-                                ],
-                              ),
-                              const SizedBox(height: 10),
-                              toggles,
-                              const SizedBox(height: 6),
-                              Align(
-                                alignment: Alignment.centerRight,
-                                child: TextButton(
-                                  onPressed: () => _openEventDialog(initialDay: selected),
-                                  child: const Text('Add event'),
-                                ),
-                              ),
-                            ],
-                          );
-                        }
-
-                        return Row(
-                          children: [
-                            const Icon(LucideIcons.calendarDays, color: AppTheme.primary, size: 18),
-                            const SizedBox(width: 10),
-                            Expanded(child: dateText),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              flex: 2,
-                              child: Align(
-                                alignment: Alignment.centerRight,
-                                child: toggles,
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            TextButton(
-                              onPressed: () => _openEventDialog(initialDay: selected),
-                              child: const Text('Add event'),
-                            ),
-                          ],
+                          ),
                         );
                       },
                     ),
-                    const SizedBox(height: 10),
-
-                    // Filter chips: Local / Online / Festivals / Quests
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 8,
-                      children: [
-                        PremiumFilterChip(
-                          selected: _showLocal,
-                          label: 'Local',
-                          icon: LucideIcons.bookmark,
-                          tooltip: 'Your own events',
-                          onSelected: (v) => _setFilter(local: v),
-                        ),
-                        PremiumFilterChip(
-                          selected: _showOnline,
-                          label: 'Online',
-                          icon: LucideIcons.sparkles,
-                          tooltip: 'Linked online calendars (ICS)',
-                          onSelected: (v) => _setFilter(online: v),
-                        ),
-                        PremiumFilterChip(
-                          selected: _showFestivals,
-                          label: 'Festivals',
-                          icon: LucideIcons.sun,
-                          tooltip: 'Offline auto festivals (India)',
-                          onSelected: (v) => _setFilter(festivals: v),
-                        ),
-                        PremiumFilterChip(
-                          selected: _showQuests,
-                          label: 'Quests',
-                          icon: LucideIcons.flag,
-                          tooltip: 'Mission start/due dates',
-                          onSelected: (v) => _setFilter(quests: v),
-                        ),
-                      ],
-                    ),
-
-                    const SizedBox(height: 12),
-                    if (items.isEmpty)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 10),
-                        child: Text(
-                          allItems.isEmpty
-                              ? 'No items for this day yet.'
-                              : 'No items match the current filters.',
-                          style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12, height: 1.3),
-                        ),
-                      )
-                    else
-                      ...items.map((i) => _buildItemTile(context, i, selectedDay: selected)),
-                  ],
+                  ),
                 ),
-              ),
+                const SizedBox(height: 14),
+                CyberCard(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      LayoutBuilder(
+                        builder: (context, constraints) {
+                          final isNarrow = constraints.maxWidth < 520;
+
+                          final toggles = Wrap(
+                            spacing: 12,
+                            runSpacing: 6,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  CyberIconButton.icon(
+                                    tooltip: 'Add online calendar',
+                                    iconData: LucideIcons.plus,
+                                    onPressed: () => _openOnlineCalendarDialog(),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  CyberIconButton.icon(
+                                    tooltip: 'Refresh enabled calendars',
+                                    iconData: LucideIcons.refreshCcw,
+                                    onPressed: _refreshingOnlineCalendars ? null : () => _refreshOnlineCalendarsNow(),
+                                  ),
+                                ],
+                              ),
+                              if (_onlineLinks.isEmpty)
+                                const Text(
+                                  'No online calendars linked',
+                                  style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+                                )
+                              else
+                                ..._onlineLinks.map(
+                                  (l) => Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                    decoration: BoxDecoration(
+                                      color: AppTheme.background.withValues(alpha: 0.25),
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: Border.all(color: AppTheme.borderColor.withValues(alpha: 0.8)),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Switch(
+                                          value: l.enabled,
+                                          onChanged: (v) async {
+                                            await OnlineFestivalCalendarService.instance.upsertLink(l.copyWith(enabled: v));
+                                            await _loadOnlineCalendars();
+                                          },
+                                          activeThumbColor: AppTheme.primary,
+                                        ),
+                                        const SizedBox(width: 6),
+                                        ConstrainedBox(
+                                          constraints: const BoxConstraints(maxWidth: 220),
+                                          child: Text(
+                                            l.name,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        IconButton(
+                                          tooltip: 'Edit',
+                                          icon: const Icon(LucideIcons.pencil, size: 16, color: AppTheme.textSecondary),
+                                          visualDensity: VisualDensity.compact,
+                                          padding: EdgeInsets.zero,
+                                          constraints: const BoxConstraints(),
+                                          onPressed: () => _openOnlineCalendarDialog(existing: l),
+                                        ),
+                                        const SizedBox(width: 10),
+                                        IconButton(
+                                          tooltip: 'Refresh',
+                                          icon: Icon(
+                                            LucideIcons.refreshCcw,
+                                            size: 16,
+                                            color: _refreshingOnlineCalendars
+                                                ? AppTheme.textSecondary.withValues(alpha: 0.5)
+                                                : AppTheme.textSecondary,
+                                          ),
+                                          visualDensity: VisualDensity.compact,
+                                          padding: EdgeInsets.zero,
+                                          constraints: const BoxConstraints(),
+                                          onPressed: _refreshingOnlineCalendars ? null : () => _refreshOnlineCalendarsNow(only: l),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          );
+
+                          final dateText = Text(
+                            '${selected.year}-${selected.month.toString().padLeft(2, '0')}-${selected.day.toString().padLeft(2, '0')}',
+                            overflow: TextOverflow.ellipsis,
+                            maxLines: 1,
+                            style: const TextStyle(color: AppTheme.primary, fontWeight: FontWeight.bold),
+                          );
+
+                          if (isNarrow) {
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Row(
+                                  children: [
+                                    const Icon(LucideIcons.calendarDays, color: AppTheme.primary, size: 18),
+                                    const SizedBox(width: 10),
+                                    Expanded(child: dateText),
+                                  ],
+                                ),
+                                const SizedBox(height: 10),
+                                toggles,
+                                const SizedBox(height: 6),
+                                Align(
+                                  alignment: Alignment.centerRight,
+                                  child: TextButton(
+                                    onPressed: () => showCalendarEventDialog(context, ref, initialDay: selected),
+                                    child: const Text('Add event'),
+                                  ),
+                                ),
+                              ],
+                            );
+                          }
+
+                          return Row(
+                            children: [
+                              const Icon(LucideIcons.calendarDays, color: AppTheme.primary, size: 18),
+                              const SizedBox(width: 10),
+                              Expanded(child: dateText),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                flex: 2,
+                                child: Align(
+                                  alignment: Alignment.centerRight,
+                                  child: toggles,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              TextButton(
+                                onPressed: () => showCalendarEventDialog(context, ref, initialDay: selected),
+                                child: const Text('Add event'),
+                              ),
+                            ],
+                          );
+                        },
+                      ),
+                      const SizedBox(height: 10),
+
+                      // Filter chips: Local / Online / Festivals / Quests
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 8,
+                        children: [
+                          PremiumFilterChip(
+                            selected: _showLocal,
+                            label: 'Local',
+                            icon: LucideIcons.bookmark,
+                            tooltip: 'Your own events',
+                            onSelected: (v) => _setFilter(local: v),
+                          ),
+                          PremiumFilterChip(
+                            selected: _showOnline,
+                            label: 'Online',
+                            icon: LucideIcons.sparkles,
+                            tooltip: 'Linked online calendars (ICS)',
+                            onSelected: (v) => _setFilter(online: v),
+                          ),
+                          PremiumFilterChip(
+                            selected: _showFestivals,
+                            label: 'Festivals',
+                            icon: LucideIcons.sun,
+                            tooltip: 'Offline auto festivals (India)',
+                            onSelected: (v) => _setFilter(festivals: v),
+                          ),
+                          PremiumFilterChip(
+                            selected: _showQuests,
+                            label: 'Quests',
+                            icon: LucideIcons.flag,
+                            tooltip: 'Mission start/due dates',
+                            onSelected: (v) => _setFilter(quests: v),
+                          ),
+                        ],
+                      ),
+
+                      const SizedBox(height: 12),
+                      if (items.isEmpty)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                          child: Text(
+                            allItems.isEmpty ? 'No items for this day yet.' : 'No items match the current filters.',
+                            style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12, height: 1.3),
+                          ),
+                        )
+                      else
+                        ...items.map((i) => _buildItemTile(context, i, selectedDay: selected)),
+                    ],
+                  ),
+                ),
               ],
             ),
           ),
@@ -770,10 +783,12 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
         icon = LucideIcons.bookmark;
         color = AppTheme.primary;
         if (item.userEvent != null) {
-          onTap = () => _openEventDialog(
-                initialDay: DateTime.fromMillisecondsSinceEpoch(item.userEvent!.startAtMs),
-                existing: item.userEvent,
-              );
+            onTap = () => showCalendarEventDialog(
+              context,
+              ref,
+              initialDay: DateTime.fromMillisecondsSinceEpoch(item.userEvent!.startAtMs),
+              existing: item.userEvent,
+            );
         }
         break;
       case _CalendarItemType.missionStart:
@@ -793,7 +808,9 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
         icon: const Icon(LucideIcons.moreVertical, size: 18, color: AppTheme.textSecondary),
         onSelected: (v) {
           if (v == 'edit') {
-            _openEventDialog(
+            showCalendarEventDialog(
+              context,
+              ref,
               initialDay: DateTime.fromMillisecondsSinceEpoch(item.userEvent!.startAtMs),
               existing: item.userEvent,
             );
@@ -875,11 +892,14 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
     );
   }
 
+  // Legacy inline dialog kept for reference; UI entrypoints now use the premium dialog.
+  // ignore: unused_element
   Future<void> _openEventDialog({
     required DateTime initialDay,
     UserEvent? existing,
   }) async {
     final now = DateTime.now();
+    final notificationSettings = ref.read(userProvider).focus.settings.notifications;
 
     DateTime day = _dayStart(initialDay);
     TimeOfDay time = TimeOfDay(hour: now.hour, minute: (now.minute ~/ 5) * 5);
@@ -890,7 +910,22 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
     bool allDay = existing?.allDay ?? true;
     bool remind = existing?.remind ?? false;
     int remindMinutesBefore = existing?.remindMinutesBefore ?? 0;
+    int? allDayReminderMinutesSinceMidnight = existing?.allDayReminderMinutesSinceMidnight;
     UserEventFrequency frequency = existing?.frequency ?? UserEventFrequency.none;
+
+    _RepeatEndMode repeatEndMode = _RepeatEndMode.never;
+    int repeatEndCount = max(1, existing?.repeatEndCount ?? 10);
+    DateTime? repeatEndDay = existing?.repeatEndAtMs == null
+        ? null
+        : _dayStart(DateTime.fromMillisecondsSinceEpoch(existing!.repeatEndAtMs!));
+
+    if (frequency != UserEventFrequency.none) {
+      if (existing?.repeatEndCount != null) {
+        repeatEndMode = _RepeatEndMode.afterCount;
+      } else if (existing?.repeatEndAtMs != null) {
+        repeatEndMode = _RepeatEndMode.onDate;
+      }
+    }
 
     if (existing != null) {
       final startAt = DateTime.fromMillisecondsSinceEpoch(existing.startAtMs);
@@ -922,8 +957,96 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
               setState(() => time = picked);
             }
 
+            Future<void> pickRepeatEndDay() async {
+              final initial = repeatEndDay ?? day;
+              final picked = await showDatePicker(
+                context: context,
+                initialDate: initial,
+                firstDate: day,
+                lastDate: DateTime(2100),
+              );
+              if (picked == null) return;
+              setState(() => repeatEndDay = _dayStart(picked));
+            }
+
+            Future<void> pickAllDayReminderTime() async {
+              final cur = allDayReminderMinutesSinceMidnight;
+              final initialTime = cur == null
+                  ? TimeOfDay(hour: notificationSettings.eventReminderHour.clamp(0, 23), minute: 0)
+                  : TimeOfDay(hour: cur ~/ 60, minute: cur % 60);
+
+              final picked = await showTimePicker(context: context, initialTime: initialTime);
+              if (picked == null) return;
+              setState(() {
+                allDayReminderMinutesSinceMidnight = picked.hour * 60 + picked.minute;
+              });
+            }
+
+            DateTime? computeNextReminderPreview() {
+              if (!remind) return null;
+
+              final trimmedLocal = title.text.trim();
+
+              final startAt = allDay
+                  ? DateTime(day.year, day.month, day.day)
+                  : DateTime(day.year, day.month, day.day, time.hour, time.minute);
+
+              final tmp = UserEvent(
+                id: existing?.id ?? 'preview',
+                title: trimmedLocal.isEmpty ? 'Event' : trimmedLocal,
+                notes: null,
+                startAtMs: startAt.millisecondsSinceEpoch,
+                allDay: allDay,
+                remind: true,
+                remindMinutesBefore: remindMinutesBefore,
+                allDayReminderMinutesSinceMidnight: allDay ? allDayReminderMinutesSinceMidnight : null,
+                frequency: frequency,
+                repeatEndCount: (frequency == UserEventFrequency.none)
+                    ? null
+                    : (repeatEndMode == _RepeatEndMode.afterCount ? repeatEndCount : null),
+                repeatEndAtMs: (frequency == UserEventFrequency.none)
+                    ? null
+                    : (repeatEndMode == _RepeatEndMode.onDate ? repeatEndDay?.millisecondsSinceEpoch : null),
+              );
+
+              final nextOcc = tmp.nextOccurrenceStartAt(DateTime.now());
+              if (nextOcc == null) return null;
+
+              DateTime base;
+              if (tmp.allDay) {
+                final mins = tmp.allDayReminderMinutesSinceMidnight;
+                if (mins != null) {
+                  base = DateTime(nextOcc.year, nextOcc.month, nextOcc.day, mins ~/ 60, mins % 60);
+                } else {
+                  base = DateTime(nextOcc.year, nextOcc.month, nextOcc.day, notificationSettings.eventReminderHour.clamp(0, 23), 0);
+                }
+              } else {
+                base = nextOcc;
+              }
+
+              final when = base.subtract(Duration(minutes: remindMinutesBefore.clamp(0, 7 * 24 * 60)));
+              return when;
+            }
+
             final trimmed = title.text.trim();
             final canSave = trimmed.isNotEmpty;
+
+            final preview = computeNextReminderPreview();
+
+            String minutesLabel(int minutes) {
+              if (minutes <= 0) return 'At time';
+              if (minutes < 60) return '${minutes}m before';
+              if (minutes % 60 == 0 && minutes < 24 * 60) return '${minutes ~/ 60}h before';
+              if (minutes % (24 * 60) == 0) return '${minutes ~/ (24 * 60)}d before';
+              final h = minutes / 60.0;
+              return '${h.toStringAsFixed(1)}h before';
+            }
+
+            const presetOffsets = <int>[0, 5, 10, 15, 30, 45, 60, 120, 180, 360, 720, 1440, 2880];
+
+            final perEventAllDayTimeEnabled = allDay && (allDayReminderMinutesSinceMidnight != null);
+
+            final notificationsOk = notificationSettings.enabled && notificationSettings.eventReminder;
 
             return AlertDialog(
               backgroundColor: AppTheme.cardBg,
@@ -1004,7 +1127,14 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
                       const SizedBox(height: 8),
                       SwitchListTile(
                         value: allDay,
-                        onChanged: (v) => setState(() => allDay = v),
+                        onChanged: (v) {
+                          setState(() {
+                            allDay = v;
+                            if (!allDay) {
+                              allDayReminderMinutesSinceMidnight = null;
+                            }
+                          });
+                        },
                         dense: true,
                         contentPadding: EdgeInsets.zero,
                         title: const Text('All-day', style: TextStyle(color: AppTheme.textPrimary, fontSize: 13, fontWeight: FontWeight.w600)),
@@ -1025,7 +1155,15 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
                               DropdownMenuItem(value: UserEventFrequency.monthly, child: Text('Monthly')),
                               DropdownMenuItem(value: UserEventFrequency.yearly, child: Text('Yearly')),
                             ],
-                            onChanged: (v) => setState(() => frequency = v ?? UserEventFrequency.none),
+                            onChanged: (v) {
+                              setState(() {
+                                frequency = v ?? UserEventFrequency.none;
+                                if (frequency == UserEventFrequency.none) {
+                                  repeatEndMode = _RepeatEndMode.never;
+                                  repeatEndDay = null;
+                                }
+                              });
+                            },
                           ),
                         ],
                       ),
@@ -1040,20 +1178,205 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
                         subtitle: const Text('Requires Notifications + Event reminders enabled.', style: TextStyle(color: AppTheme.textSecondary, fontSize: 11)),
                       ),
                       if (remind)
-                        Row(
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Text('Minutes before:', style: TextStyle(color: AppTheme.textSecondary, fontSize: 12)),
-                            const SizedBox(width: 10),
-                            DropdownButton<int>(
-                              value: remindMinutesBefore,
-                              dropdownColor: AppTheme.background,
-                              items: const [
-                                DropdownMenuItem(value: 0, child: Text('0')),
-                                DropdownMenuItem(value: 10, child: Text('10')),
-                                DropdownMenuItem(value: 30, child: Text('30')),
-                                DropdownMenuItem(value: 60, child: Text('60')),
+                            if (!notificationsOk)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 8),
+                                child: Container(
+                                  padding: const EdgeInsets.all(10),
+                                  decoration: BoxDecoration(
+                                    color: AppTheme.background.withValues(alpha: 0.35),
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(color: Colors.amberAccent.withValues(alpha: 0.5)),
+                                  ),
+                                  child: const Text(
+                                    'Reminders are currently disabled in Settings. You can still configure this event, but no notification will be scheduled until enabled.',
+                                    style: TextStyle(color: AppTheme.textSecondary, fontSize: 11, height: 1.3),
+                                  ),
+                                ),
+                              ),
+
+                            const Text('Reminder offset', style: TextStyle(color: AppTheme.textSecondary, fontSize: 12)),
+                            const SizedBox(height: 6),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
+                              children: [
+                                for (final m in presetOffsets)
+                                  ChoiceChip(
+                                    label: Text(minutesLabel(m)),
+                                    selected: remindMinutesBefore == m,
+                                    selectedColor: AppTheme.primary,
+                                    labelStyle: TextStyle(
+                                      color: remindMinutesBefore == m ? Colors.black : AppTheme.textPrimary,
+                                      fontWeight: remindMinutesBefore == m ? FontWeight.w800 : FontWeight.w500,
+                                      fontSize: 12,
+                                    ),
+                                    onSelected: (_) => setState(() => remindMinutesBefore = m),
+                                  ),
                               ],
-                              onChanged: (v) => setState(() => remindMinutesBefore = v ?? 0),
+                            ),
+                            const SizedBox(height: 10),
+                            Row(
+                              children: [
+                                const Text('Custom (minutes):', style: TextStyle(color: AppTheme.textSecondary, fontSize: 12)),
+                                const SizedBox(width: 10),
+                                SizedBox(
+                                  width: 110,
+                                  child: TextField(
+                                    keyboardType: TextInputType.number,
+                                    style: const TextStyle(color: AppTheme.textPrimary),
+                                    decoration: const InputDecoration(
+                                      isDense: true,
+                                      filled: true,
+                                      fillColor: AppTheme.background,
+                                      border: OutlineInputBorder(borderSide: BorderSide(color: AppTheme.borderColor)),
+                                      contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                                    ),
+                                    onChanged: (v) {
+                                      final parsed = int.tryParse(v.trim());
+                                      if (parsed == null) return;
+                                      setState(() => remindMinutesBefore = parsed.clamp(0, 7 * 24 * 60));
+                                    },
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Text(
+                                  '(currently: ${minutesLabel(remindMinutesBefore)})',
+                                  style: const TextStyle(color: AppTheme.textSecondary, fontSize: 11),
+                                ),
+                              ],
+                            ),
+
+                            if (allDay)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 10),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text('All-day reminder time', style: TextStyle(color: AppTheme.textSecondary, fontSize: 12)),
+                                    const SizedBox(height: 6),
+                                    Row(
+                                      children: [
+                                        Expanded(
+                                          child: OutlinedButton.icon(
+                                            onPressed: perEventAllDayTimeEnabled ? pickAllDayReminderTime : null,
+                                            icon: const Icon(LucideIcons.alarmClock, size: 16),
+                                            label: Text(
+                                              perEventAllDayTimeEnabled
+                                                  ? _formatTime(DateTime(2000, 1, 1, allDayReminderMinutesSinceMidnight! ~/ 60, allDayReminderMinutesSinceMidnight! % 60))
+                                                  : 'Uses global (${notificationSettings.eventReminderHour.toString().padLeft(2, '0')}:00)',
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Expanded(
+                                          child: SwitchListTile(
+                                            value: perEventAllDayTimeEnabled,
+                                            onChanged: (v) {
+                                              setState(() {
+                                                if (v) {
+                                                  allDayReminderMinutesSinceMidnight = notificationSettings.eventReminderHour.clamp(0, 23) * 60;
+                                                } else {
+                                                  allDayReminderMinutesSinceMidnight = null;
+                                                }
+                                              });
+                                            },
+                                            dense: true,
+                                            contentPadding: EdgeInsets.zero,
+                                            title: const Text('Per-event time', style: TextStyle(color: AppTheme.textPrimary, fontSize: 12, fontWeight: FontWeight.w600)),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ),
+
+                            if (preview != null)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 10),
+                                child: Text(
+                                  preview.isBefore(DateTime.now())
+                                      ? 'Next reminder time is in the past (won\'t schedule): ${_formatDateTime(preview)}'
+                                      : 'Next reminder: ${_formatDateTime(preview)}',
+                                  style: TextStyle(
+                                    color: preview.isBefore(DateTime.now()) ? Colors.amberAccent : AppTheme.textSecondary,
+                                    fontSize: 11,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+
+                      const SizedBox(height: 8),
+                      if (frequency != UserEventFrequency.none)
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text('Ends', style: TextStyle(color: AppTheme.textSecondary, fontSize: 12)),
+                            const SizedBox(height: 6),
+                            Row(
+                              children: [
+                                DropdownButton<_RepeatEndMode>(
+                                  value: repeatEndMode,
+                                  dropdownColor: AppTheme.background,
+                                  items: const [
+                                    DropdownMenuItem(value: _RepeatEndMode.never, child: Text('Never')),
+                                    DropdownMenuItem(value: _RepeatEndMode.onDate, child: Text('On date')),
+                                    DropdownMenuItem(value: _RepeatEndMode.afterCount, child: Text('After N times')),
+                                  ],
+                                  onChanged: (v) {
+                                    setState(() {
+                                      repeatEndMode = v ?? _RepeatEndMode.never;
+                                      if (repeatEndMode != _RepeatEndMode.onDate) {
+                                        repeatEndDay = null;
+                                      }
+                                    });
+                                  },
+                                ),
+                                const SizedBox(width: 12),
+                                if (repeatEndMode == _RepeatEndMode.onDate)
+                                  Expanded(
+                                    child: OutlinedButton.icon(
+                                      onPressed: pickRepeatEndDay,
+                                      icon: const Icon(LucideIcons.calendar, size: 16),
+                                      label: Text(repeatEndDay == null ? 'Pick date' : dayLabel(repeatEndDay!)),
+                                    ),
+                                  ),
+                                if (repeatEndMode == _RepeatEndMode.afterCount)
+                                  Expanded(
+                                    child: Row(
+                                      children: [
+                                        const Text('N:', style: TextStyle(color: AppTheme.textSecondary, fontSize: 12)),
+                                        const SizedBox(width: 10),
+                                        Expanded(
+                                          child: Slider(
+                                            value: repeatEndCount.toDouble(),
+                                            min: 1,
+                                            max: 100,
+                                            divisions: 99,
+                                            label: '$repeatEndCount',
+                                            onChanged: (v) => setState(() => repeatEndCount = v.round().clamp(1, 100)),
+                                            activeColor: AppTheme.primary,
+                                            inactiveColor: AppTheme.borderColor,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        SizedBox(
+                                          width: 44,
+                                          child: Text(
+                                            '$repeatEndCount',
+                                            textAlign: TextAlign.right,
+                                            style: const TextStyle(color: AppTheme.textPrimary, fontWeight: FontWeight.w700),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                              ],
                             ),
                           ],
                         ),
@@ -1075,6 +1398,52 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
                               ? DateTime(day.year, day.month, day.day)
                               : DateTime(day.year, day.month, day.day, time.hour, time.minute);
 
+                          int? endCount;
+                          int? endAtMs;
+
+                          if (frequency != UserEventFrequency.none) {
+                            if (repeatEndMode == _RepeatEndMode.afterCount) {
+                              endCount = repeatEndCount;
+
+                              // Best-effort derive an end day so day-level rendering stays correct,
+                              // even for monthly/yearly patterns with skipped invalid dates.
+                              final probe = UserEvent(
+                                id: 'probe',
+                                title: trimmed,
+                                notes: null,
+                                startAtMs: startAt.millisecondsSinceEpoch,
+                                allDay: allDay,
+                                remind: remind,
+                                remindMinutesBefore: remindMinutesBefore,
+                                allDayReminderMinutesSinceMidnight: allDay ? allDayReminderMinutesSinceMidnight : null,
+                                frequency: frequency,
+                                repeatEndCount: endCount,
+                              );
+
+                              final approxDays = switch (frequency) {
+                                UserEventFrequency.daily => (endCount + 2),
+                                UserEventFrequency.weekly => (endCount + 2) * 7,
+                                UserEventFrequency.monthly => (endCount + 2) * 31,
+                                UserEventFrequency.yearly => (endCount + 2) * 366,
+                                UserEventFrequency.none => 0,
+                              };
+
+                              final occs = probe.occurrencesWithin(
+                                rangeStart: DateTime.fromMillisecondsSinceEpoch(probe.startAtMs),
+                                rangeEnd: DateTime.fromMillisecondsSinceEpoch(probe.startAtMs)
+                                    .add(Duration(days: max(approxDays, 10))),
+                                limit: endCount,
+                              );
+
+                              if (occs.length >= endCount) {
+                                endAtMs = DateTime(occs[endCount - 1].year, occs[endCount - 1].month, occs[endCount - 1].day)
+                                    .millisecondsSinceEpoch;
+                              }
+                            } else if (repeatEndMode == _RepeatEndMode.onDate && repeatEndDay != null) {
+                              endAtMs = repeatEndDay!.millisecondsSinceEpoch;
+                            }
+                          }
+
                           final event = UserEvent(
                             id: existing?.id ?? '${DateTime.now().millisecondsSinceEpoch}-${Random().nextInt(9999)}',
                             title: trimmed,
@@ -1083,7 +1452,10 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
                             allDay: allDay,
                             remind: remind,
                             remindMinutesBefore: remindMinutesBefore,
+                            allDayReminderMinutesSinceMidnight: allDay ? allDayReminderMinutesSinceMidnight : null,
                             frequency: frequency,
+                            repeatEndCount: (frequency == UserEventFrequency.none) ? null : endCount,
+                            repeatEndAtMs: (frequency == UserEventFrequency.none) ? null : endAtMs,
                           );
 
                           final notifier = ref.read(userProvider.notifier);
@@ -1107,6 +1479,12 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
       notes.dispose();
     });
   }
+}
+
+enum _RepeatEndMode {
+  never,
+  onDate,
+  afterCount,
 }
 
 enum _CalendarItemType {

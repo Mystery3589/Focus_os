@@ -6,6 +6,7 @@ import 'package:lucide_icons/lucide_icons.dart';
 
 import '../../config/theme.dart';
 import '../../shared/providers/user_provider.dart';
+import '../../shared/widgets/app_toast.dart';
 import '../../shared/widgets/cyber_card.dart';
 import '../../shared/widgets/page_entrance.dart';
 
@@ -19,9 +20,7 @@ class AppDataScreen extends ConsumerWidget {
     Future<void> copy() async {
       await Clipboard.setData(ClipboardData(text: json));
       if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Copied app data to clipboard.')),
-      );
+      AppToast.show(context, message: 'Copied app data to clipboard.');
     }
 
     return Scaffold(

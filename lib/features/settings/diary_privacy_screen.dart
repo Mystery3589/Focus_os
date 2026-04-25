@@ -7,6 +7,7 @@ import '../../config/theme.dart';
 import '../../shared/providers/user_provider.dart';
 import '../../shared/services/device_auth_service.dart';
 import '../../shared/services/diary_lock_prefs.dart';
+import '../../shared/widgets/app_toast.dart';
 import '../../shared/widgets/cyber_card.dart';
 import '../../shared/widgets/page_entrance.dart';
 import '../../shared/widgets/premium_skeleton.dart';
@@ -45,9 +46,7 @@ class _DiaryPrivacyScreenState extends ConsumerState<DiaryPrivacyScreen> {
   Future<void> _setEnabled(bool next) async {
     if (!_supported) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Device authentication is not available on this device.')),
-      );
+      AppToast.show(context, message: 'Device authentication is not available on this device.');
       return;
     }
 
@@ -59,9 +58,7 @@ class _DiaryPrivacyScreenState extends ConsumerState<DiaryPrivacyScreen> {
     if (!mounted) return;
 
     if (!ok) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Authentication cancelled/failed.')),
-      );
+      AppToast.show(context, message: 'Authentication cancelled/failed.');
       return;
     }
 
@@ -69,17 +66,13 @@ class _DiaryPrivacyScreenState extends ConsumerState<DiaryPrivacyScreen> {
     if (!mounted) return;
     setState(() => _enabled = next);
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(next ? 'Diary lock enabled.' : 'Diary lock disabled.')),
-    );
+    AppToast.show(context, message: next ? 'Diary lock enabled.' : 'Diary lock disabled.');
   }
 
   Future<void> _confirmAndClearDiary() async {
     final entryCount = ref.read(userProvider).diary.length;
     if (entryCount == 0) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('No diary entries to clear.')),
-      );
+      AppToast.show(context, message: 'No diary entries to clear.');
       return;
     }
 
@@ -122,17 +115,13 @@ class _DiaryPrivacyScreenState extends ConsumerState<DiaryPrivacyScreen> {
     if (!mounted) return;
 
     if (!ok) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Authentication cancelled/failed.')),
-      );
+      AppToast.show(context, message: 'Authentication cancelled/failed.');
       return;
     }
 
     ref.read(userProvider.notifier).clearDiaryEntries();
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Diary cleared.')),
-    );
+    AppToast.show(context, message: 'Diary cleared.');
   }
 
   @override

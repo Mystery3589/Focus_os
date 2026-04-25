@@ -17,6 +17,7 @@ import '../../shared/providers/user_provider.dart';
 import '../../shared/services/local_backup_service.dart';
 import '../../shared/services/mission_rollup_service.dart';
 import '../../shared/services/skill_insights_service.dart';
+import '../../shared/widgets/app_toast.dart';
 import '../../shared/widgets/page_entrance.dart';
 import '../../shared/widgets/ai_inbox_bell_action.dart';
 
@@ -511,19 +512,14 @@ class SkillsScreen extends ConsumerWidget {
               ref.read(userProvider.notifier).deleteSkillGoal(skillId);
               Navigator.pop(dialogContext);
 
-              final messenger = ScaffoldMessenger.of(context);
-              messenger.hideCurrentSnackBar();
-              messenger.showSnackBar(
-                SnackBar(
-                  content: const Text('Skill deleted.'),
-                  duration: const Duration(seconds: 8),
-                  action: SnackBarAction(
-                    label: 'Undo',
-                    onPressed: () {
-                      unawaited(ref.read(userProvider.notifier).importUserStatsJson(localBefore));
-                    },
-                  ),
-                ),
+              AppToast.show(
+                context,
+                message: 'Skill deleted.',
+                actionLabel: 'Undo',
+                onAction: () {
+                  unawaited(ref.read(userProvider.notifier).importUserStatsJson(localBefore));
+                },
+                duration: const Duration(seconds: 8),
               );
             },
             child: const Text('Delete'),
@@ -567,18 +563,13 @@ class SkillsScreen extends ConsumerWidget {
               Navigator.pop(dialogContext);
 
               if (quest != null) {
-                final messenger = ScaffoldMessenger.of(context);
-                messenger.hideCurrentSnackBar();
-                messenger.showSnackBar(
-                  SnackBar(
-                    content: Text('Deleted “${quest.title}”.'),
-                    action: SnackBarAction(
-                      label: 'Undo',
-                      onPressed: () {
-                        ref.read(userProvider.notifier).restoreQuest(quest!, index: questIndex);
-                      },
-                    ),
-                  ),
+                AppToast.show(
+                  context,
+                  message: 'Deleted “${quest.title}”.',
+                  actionLabel: 'Undo',
+                  onAction: () {
+                    ref.read(userProvider.notifier).restoreQuest(quest!, index: questIndex);
+                  },
                 );
               }
             },

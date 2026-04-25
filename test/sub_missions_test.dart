@@ -3,6 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'package:focus_flutter/shared/models/mission_workout_plan.dart';
 import 'package:focus_flutter/shared/models/quest.dart';
 import 'package:focus_flutter/shared/providers/user_provider.dart';
 import 'package:focus_flutter/shared/services/mission_rollup_service.dart';
@@ -50,6 +51,24 @@ void main() {
     final json = q.toJson();
     final re = Quest.fromJson(json);
     expect(re.domain, 'body');
+  });
+
+  test('Quest JSON roundtrip preserves workoutPlan', () {
+    const plan = MissionWorkoutPlan(
+      exercises: [
+        MissionWorkoutExercise(name: 'Push-ups', sets: 3, reps: 10, secondsPerSet: 45),
+        MissionWorkoutExercise(name: 'Squats', sets: 4, reps: 12, secondsPerSet: 50, notes: 'Slow eccentric'),
+      ],
+    );
+
+    final q = quest(id: 'w1', title: 'Workout').copyWith(domain: 'body', workoutPlan: plan);
+    final json = q.toJson();
+    final re = Quest.fromJson(json);
+
+    expect(re.workoutPlan, isNotNull);
+    expect(re.workoutPlan!.exercises.length, 2);
+    expect(re.workoutPlan!.exercises.first.name, 'Push-ups');
+    expect(re.workoutPlan!.exercises.last.notes, 'Slow eccentric');
   });
 
   test('startFocus is blocked for parent missions with sub-missions', () {

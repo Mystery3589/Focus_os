@@ -458,6 +458,7 @@ List<_NavItem> _navItems() {
     _NavItem(icon: LucideIcons.target, label: 'Missions', route: '/quests'),
     _NavItem(icon: LucideIcons.focus, label: 'Focus', route: '/focus'),
     _NavItem(icon: LucideIcons.calendarDays, label: 'Calendar', route: '/calendar'),
+    _NavItem(icon: LucideIcons.wallet, label: 'Finance', route: '/finance'),
     _NavItem(icon: LucideIcons.checkSquare, label: 'Habits', route: '/habits'),
     _NavItem(icon: LucideIcons.book, label: 'Doctrine', route: '/doctrine'),
     _NavItem(icon: LucideIcons.lineChart, label: 'Analytics', route: '/stats'),
