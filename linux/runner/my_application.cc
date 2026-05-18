@@ -140,7 +140,10 @@ MyApplication* my_application_new() {
   // like GTK and desktop environments map this running application to its
   // corresponding .desktop file. This ensures better integration by allowing
   // the application to be recognized beyond its binary name.
-  g_set_prgname(APPLICATION_ID);
+  // Use a short, human-friendly program name so it matches the
+  // StartupWMClass in the .desktop file and the launcher shows the
+  // friendly app name instead of the application id.
+  g_set_prgname("Disciplo");
 
   return MY_APPLICATION(g_object_new(my_application_get_type(),
                                      "application-id", APPLICATION_ID, "flags",

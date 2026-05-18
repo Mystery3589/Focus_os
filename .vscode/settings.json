@@ -1,3 +1,10 @@
 {
+  // Use zsh for the integrated terminal so environment matches your external shell.
+  "terminal.integrated.shell.linux": "/usr/bin/zsh",
+
+  // Optional: set default profile (newer VS Code versions prefer profiles)
+  "terminal.integrated.defaultProfile.linux": "zsh"
+}
+{
     "java.configuration.updateBuildConfiguration": "interactive"
 }

@@ -17,6 +17,11 @@ class WhiteNoiseService {
 
   static final WhiteNoiseService instance = WhiteNoiseService._();
 
+  @visibleForTesting
+  static const List<String> thunderstormAssetCandidates = <String>[
+    'audio/thunderstorm.mp3',
+  ];
+
   final AudioPlayer _player = AudioPlayer();
 
   String? _appliedKey;
@@ -59,16 +64,7 @@ class WhiteNoiseService {
       await _player.setReleaseMode(ReleaseMode.loop);
 
       Future<void> playThunderstormFallback() async {
-        // Try a bundled MP3 first (lets you replace the built-in thunderstorm).
-        // NOTE: This project uses `AssetSource()` paths without the `assets/`
-        // prefix (see SoundManager: 'sounds/...').
-        const candidates = <String>[
-          'audio/whitenoise.mp3',
-          'audio/thunderstorm.mp3',
-          'audio/thunderstrom.mp3',
-        ];
-
-        for (final p in candidates) {
+        for (final p in thunderstormAssetCandidates) {
           try {
             await _player.play(AssetSource(p), volume: vol);
             if (kDebugMode) {
@@ -76,8 +72,11 @@ class WhiteNoiseService {
               print('WhiteNoiseService: playing thunderstorm asset: $p');
             }
             return;
-          } catch (_) {
-            // Try next.
+          } catch (e) {
+            if (kDebugMode) {
+              // ignore: avoid_print
+              print('WhiteNoiseService: thunderstorm asset failed ($p): $e');
+            }
           }
         }
 

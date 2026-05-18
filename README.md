@@ -85,3 +85,22 @@ A few resources to get you started if this is your first Flutter project:
 For help getting started with Flutter development, view the
 [online documentation](https://docs.flutter.dev/), which offers tutorials,
 samples, guidance on mobile development, and a full API reference.
+
+## Installing the built app (desktop & mobile)
+
+This repo includes small helper installers to register built artifacts with
+the system so the app appears in the app launcher / Start Menu / Launchpad.
+
+- Linux: `scripts/install_linux_app.sh` — copies icons and writes a `.desktop` entry.
+- macOS: `scripts/install_macos_app.sh /path/to/Disciplo.app [--user]` — copies the `.app` bundle to `/Applications` or `~/Applications`.
+- Windows: `scripts/install_windows_app.ps1 -ExePath C:\path\to\Disciplo.exe [-IconPath C:\path\to\icon.ico]` — installs the exe into `%LOCALAPPDATA%` and creates a Start Menu shortcut.
+
+Notes:
+- Android builds already include launcher entries via the manifest; build a release APK/AAB with `flutter build apk` or `flutter build appbundle` to install on devices.
+- Web apps use `web/index.html` favicon; web platforms do not use an "app drawer" in the native sense.
+- For Linux packaging into a distro package (DEB/AppImage/Flatpak), use the provided `.desktop` template at `linux/disciplo.desktop.template` as a starting point.
+
+If you want, I can:
+- add adaptive Android icon XML resources (mipmap-anydpi-v26) so modern launchers get adaptive icons,
+- generate an Electron/NSIS or Inno Setup installer for Windows,
+- or add a CI task to produce DEB/AppImage/AppImageHub uploads.

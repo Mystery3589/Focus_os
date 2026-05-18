@@ -34,6 +34,7 @@ import '../services/sensitive_screen_lock_prefs.dart';
 import '../services/habit_domain_ai_service.dart';
 import 'active_focus_session_sync_provider.dart';
 import 'level_up_provider.dart';
+import 'feature_flags.dart';
 
 final userProvider = StateNotifierProvider<UserNotifier, UserStats>((ref) {
   return UserNotifier(ref);
@@ -245,6 +246,17 @@ class UserNotifier extends StateNotifier<UserStats> {
     state = state.copyWith(focusEvents: next);
 
     _evaluateDoctrineOnFocusEvent(entry, nowMs: now);
+  }
+
+  void _safeUnawaited(Future<void> Function() fn) {
+    unawaited(() async {
+      if (!mounted) return;
+      try {
+        await fn();
+      } catch (_) {
+        // Best-effort: swallow errors in background tasks.
+      }
+    }());
   }
 
   void _evaluateDoctrineOnFocusEvent(FocusEvent event, {required int nowMs}) {
@@ -730,7 +742,7 @@ class UserNotifier extends StateNotifier<UserStats> {
     }
 
     // Cache a per-install device id for cross-device focus semantics.
-    unawaited(_deviceBestEffort());
+    _safeUnawaited(() => _deviceBestEffort());
 
     final jsonString = prefs.getString('soloLevelUpUserStats');
     if (jsonString != null) {
@@ -745,15 +757,13 @@ class UserNotifier extends StateNotifier<UserStats> {
         _evaluateAchievementUnlocks();
 
         // Best-effort: prime Android focus shield with latest config + state.
-        unawaited(
-          FocusShieldService.instance.applyConfig(state.distractionControls),
-        );
+        _safeUnawaited(() => FocusShieldService.instance.applyConfig(state.distractionControls));
         final session = _currentNonAbandonedOpenSession();
         final running =
             session != null &&
             session.status == 'running' &&
             state.focus.activeSessionId != null;
-        unawaited(FocusShieldService.instance.setFocusActive(running));
+        _safeUnawaited(() => FocusShieldService.instance.setFocusActive(running));
       } catch (e) {
         // print('Error loading stats: $e');
       }
@@ -767,7 +777,7 @@ class UserNotifier extends StateNotifier<UserStats> {
     // Optional: download cloud backup on startup and overwrite local state.
     // This is intentionally best-effort and runs after local load so the UI
     // can render even if Drive is slow/unavailable.
-    unawaited(_maybeAutoDownloadFromDriveOnOpen(prefs));
+    _safeUnawaited(() => _maybeAutoDownloadFromDriveOnOpen(prefs));
 
     // Drive-primary live focus session sync (best-effort).
     _startActiveSessionSyncLoops();
@@ -781,7 +791,7 @@ class UserNotifier extends StateNotifier<UserStats> {
     // One-shot, delayed so startup isn't blocked.
     _offlineRecoveryUploadTimer?.cancel();
     _offlineRecoveryUploadTimer = Timer(const Duration(seconds: 6), () {
-      unawaited(_maybeUploadAfterOfflineRecovery());
+      _safeUnawaited(() => _maybeUploadAfterOfflineRecovery());
     });
   }
 
@@ -822,7 +832,7 @@ class UserNotifier extends StateNotifier<UserStats> {
     _ensureActiveSessionPollLoop();
     _updateActiveSessionHeartbeatLoop();
     // Publish current state once (paused/running/none).
-    unawaited(_publishActiveSessionSidecar());
+    _safeUnawaited(() => _publishActiveSessionSidecar());
   }
 
   void _ensureActiveSessionPollLoop() {
@@ -830,8 +840,12 @@ class UserNotifier extends StateNotifier<UserStats> {
     if (_isTestEnv) return;
     if (_activeSessionPollTimer != null) return;
 
-    _activeSessionPollTimer = Timer.periodic(const Duration(seconds: 18), (_) {
-      unawaited(_pollActiveSessionFromDrive());
+    _activeSessionPollTimer = Timer.periodic(const Duration(seconds: 18), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      _safeUnawaited(() => _pollActiveSessionFromDrive());
     });
   }
 
@@ -839,7 +853,7 @@ class UserNotifier extends StateNotifier<UserStats> {
     if (!mounted) return;
     if (_isTestEnv) return;
     _updateActiveSessionHeartbeatLoop();
-    unawaited(_publishActiveSessionSidecar());
+    _safeUnawaited(() => _publishActiveSessionSidecar());
   }
 
   FocusOpenSession? _currentNonAbandonedOpenSession() {
@@ -1003,11 +1017,13 @@ class UserNotifier extends StateNotifier<UserStats> {
     if (session.status != 'running') return;
 
     // Push immediately then maintain heartbeat while running.
-    unawaited(_publishActiveSessionSidecar(heartbeat: true));
-    _activeSessionHeartbeatTimer = Timer.periodic(const Duration(seconds: 20), (
-      _,
-    ) {
-      unawaited(_publishActiveSessionSidecar(heartbeat: true));
+    _safeUnawaited(() => _publishActiveSessionSidecar(heartbeat: true));
+    _activeSessionHeartbeatTimer = Timer.periodic(const Duration(seconds: 20), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      _safeUnawaited(() => _publishActiveSessionSidecar(heartbeat: true));
     });
   }
 
@@ -1683,19 +1699,17 @@ class UserNotifier extends StateNotifier<UserStats> {
         !notifications.dueDateReminder ||
         quest.completed ||
         quest.dueDateMs == null) {
-      unawaited(NotificationService.instance.cancelDueDateReminder(quest.id));
+      _safeUnawaited(() => NotificationService.instance.cancelDueDateReminder(quest.id));
       return;
     }
 
     final due = DateTime.fromMillisecondsSinceEpoch(quest.dueDateMs!);
-    unawaited(
-      NotificationService.instance.scheduleDueDateReminder(
-        questId: quest.id,
-        title: quest.title,
-        dueDate: due,
-        hour: notifications.dueDateReminderHour,
-      ),
-    );
+    _safeUnawaited(() => NotificationService.instance.scheduleDueDateReminder(
+          questId: quest.id,
+          title: quest.title,
+          dueDate: due,
+          hour: notifications.dueDateReminderHour,
+        ));
   }
 
   void _syncPausedReminderForSession(FocusOpenSession session) {
@@ -1705,31 +1719,25 @@ class UserNotifier extends StateNotifier<UserStats> {
     if (!notifications.enabled ||
         !notifications.pausedMissionReminder ||
         session.status != 'paused') {
-      unawaited(
-        NotificationService.instance.cancelPausedMissionReminder(session.id),
-      );
+      _safeUnawaited(() => NotificationService.instance.cancelPausedMissionReminder(session.id));
       return;
     }
 
-    unawaited(
-      NotificationService.instance.schedulePausedMissionReminder(
-        sessionId: session.id,
-        title: _pausedReminderTitleForSession(session),
-        after: NotificationService.instance.pausedReminderDelayMinutes(
-          notifications.pausedMissionReminderMinutes,
-        ),
-      ),
-    );
+    _safeUnawaited(() => NotificationService.instance.schedulePausedMissionReminder(
+          sessionId: session.id,
+          title: _pausedReminderTitleForSession(session),
+          after: NotificationService.instance.pausedReminderDelayMinutes(
+            notifications.pausedMissionReminderMinutes,
+          ),
+        ));
   }
 
   void _syncUserEventReminder(UserEvent event) {
     final notifications = _notificationSettings;
 
     // Always clean up legacy and multi-slot reminders (best-effort) before re-scheduling.
-    unawaited(NotificationService.instance.cancelEventReminder(event.id));
-    unawaited(
-      NotificationService.instance.cancelEventReminders(eventId: event.id),
-    );
+    _safeUnawaited(() => NotificationService.instance.cancelEventReminder(event.id));
+    _safeUnawaited(() => NotificationService.instance.cancelEventReminders(eventId: event.id));
 
     // Cancel unless all requirements are met.
     if (!notifications.enabled ||
@@ -1749,18 +1757,16 @@ class UserNotifier extends StateNotifier<UserStats> {
     );
     if (occs.isEmpty) return;
 
-    unawaited(
-      NotificationService.instance.scheduleEventReminders(
-        eventId: event.id,
-        title: event.title,
-        occurrenceStarts: occs,
-        allDay: event.allDay,
-        hourIfAllDay: notifications.eventReminderHour,
-        allDayReminderMinutesSinceMidnight:
-            event.allDayReminderMinutesSinceMidnight,
-        minutesBefore: event.remindMinutesBefore,
-      ),
-    );
+    _safeUnawaited(() => NotificationService.instance.scheduleEventReminders(
+          eventId: event.id,
+          title: event.title,
+          occurrenceStarts: occs,
+          allDay: event.allDay,
+          hourIfAllDay: notifications.eventReminderHour,
+          allDayReminderMinutesSinceMidnight:
+              event.allDayReminderMinutesSinceMidnight,
+          minutesBefore: event.remindMinutesBefore,
+        ));
   }
 
   void _syncHabitReminder(Habit habit) {
@@ -1771,7 +1777,7 @@ class UserNotifier extends StateNotifier<UserStats> {
         !notifications.habitReminder ||
         !habit.remind ||
         habit.archived) {
-      unawaited(NotificationService.instance.cancelHabitReminder(habit.id));
+      _safeUnawaited(() => NotificationService.instance.cancelHabitReminder(habit.id));
       return;
     }
 
@@ -1788,13 +1794,11 @@ class UserNotifier extends StateNotifier<UserStats> {
       when = when.add(const Duration(days: 1));
     }
 
-    unawaited(
-      NotificationService.instance.scheduleHabitReminder(
-        habitId: habit.id,
-        title: habit.title,
-        when: when,
-      ),
-    );
+    _safeUnawaited(() => NotificationService.instance.scheduleHabitReminder(
+          habitId: habit.id,
+          title: habit.title,
+          when: when,
+        ));
   }
 
   void _resyncAllNotifications() {
@@ -1848,10 +1852,8 @@ class UserNotifier extends StateNotifier<UserStats> {
     final updated = List<UserEvent>.from(state.userEvents)..removeAt(idx);
     state = state.copyWith(userEvents: updated);
     _saveUserStats();
-    unawaited(NotificationService.instance.cancelEventReminder(eventId));
-    unawaited(
-      NotificationService.instance.cancelEventReminders(eventId: eventId),
-    );
+    _safeUnawaited(() => NotificationService.instance.cancelEventReminder(eventId));
+    _safeUnawaited(() => NotificationService.instance.cancelEventReminders(eventId: eventId));
   }
 
   // --- Habits ---
@@ -1873,7 +1875,7 @@ class UserNotifier extends StateNotifier<UserStats> {
 
     // Best-effort: auto-tag domain so main analytics can attribute habits to Body/Mind.
     // Never blocks UI and never throws.
-    unawaited(_ensureHabitDomainTagged(habitId: h.id));
+      _safeUnawaited(() => _ensureHabitDomainTagged(habitId: h.id));
   }
 
   /// Bulk-create habits.
@@ -1932,7 +1934,7 @@ class UserNotifier extends StateNotifier<UserStats> {
 
     // Best-effort tagging for newly created habits.
     for (final h in created) {
-      unawaited(_ensureHabitDomainTagged(habitId: h.id));
+      _safeUnawaited(() => _ensureHabitDomainTagged(habitId: h.id));
     }
   }
 
@@ -1951,7 +1953,7 @@ class UserNotifier extends StateNotifier<UserStats> {
     if (h.isCompletedForDayKey(key)) return;
 
     // Ensure habit has a domain tag before it affects analytics.
-    unawaited(_ensureHabitDomainTagged(habitId: habitId));
+    _safeUnawaited(() => _ensureHabitDomainTagged(habitId: habitId));
 
     final now = DateTime.now().millisecondsSinceEpoch;
     final updated = List<HabitCompletion>.from(h.completions);
@@ -2141,7 +2143,7 @@ class UserNotifier extends StateNotifier<UserStats> {
     final habits = List<Habit>.from(state.habits)..removeAt(idx);
     state = state.copyWith(habits: habits);
     _saveUserStats();
-    unawaited(NotificationService.instance.cancelHabitReminder(habitId));
+    _safeUnawaited(() => NotificationService.instance.cancelHabitReminder(habitId));
   }
 
   void setHabitReminder(String habitId, {required bool remind}) {
@@ -3738,6 +3740,31 @@ class UserNotifier extends StateNotifier<UserStats> {
       ),
     );
 
+    // If leveling is disabled via feature flag, avoid showing the modal and
+    // avoid granting bonus stat points or running the auto-allocation engine.
+    final levelingEnabled = ref.read(
+      // Importing the provider here would be cyclic if we placed it above;
+      // the feature flag lives in shared/providers/feature_flags.dart.
+      // Use a string import alias at the top of the file.
+      // (See file imports for the actual import line.)
+      enableLevelingProvider,
+    );
+
+    if (!levelingEnabled) {
+      final leveledStats = currentStats.copyWith(
+        level: newLevel,
+        exp: currentStats.exp - currentStats.expToNextLevel,
+        expToNextLevel: expNeeded,
+        // Do not add stat points when leveling is disabled.
+        statPoints: currentStats.statPoints,
+        // Do not update lastLevelUpAt when disabled.
+        maxFatigue: nextMaxFatigue,
+        levelTaskWeights: combinedWeights,
+      );
+
+      return leveledStats;
+    }
+
     // Trigger level-up modal (UI copy uses these fields).
     ref
         .read(levelUpProvider.notifier)
@@ -3892,11 +3919,11 @@ class UserNotifier extends StateNotifier<UserStats> {
     // Persist onboarding completion immediately so the dashboard doesn't
     // re-prompt on next launch even if stats load is slow.
     if (name != null && name.trim().isNotEmpty) {
-      unawaited(() async {
+      _safeUnawaited(() async {
         final prefs = await _prefsBestEffort();
         if (prefs == null) return;
         await prefs.setBool(prefHasOnboardedName, true);
-      }());
+      });
     }
     _saveUserStats();
   }
@@ -4139,12 +4166,10 @@ class UserNotifier extends StateNotifier<UserStats> {
     );
 
     for (final id in idsToDelete) {
-      unawaited(NotificationService.instance.cancelDueDateReminder(id));
+      _safeUnawaited(() => NotificationService.instance.cancelDueDateReminder(id));
     }
     for (final sessionId in removedSessionIds) {
-      unawaited(
-        NotificationService.instance.cancelPausedMissionReminder(sessionId),
-      );
+      _safeUnawaited(() => NotificationService.instance.cancelPausedMissionReminder(sessionId));
     }
 
     _saveUserStats();
@@ -4170,7 +4195,7 @@ class UserNotifier extends StateNotifier<UserStats> {
     }
 
     // Quest is being completed: ensure any due-date reminder is cleared.
-    unawaited(NotificationService.instance.cancelDueDateReminder(questId));
+    _safeUnawaited(() => NotificationService.instance.cancelDueDateReminder(questId));
 
     // Mark quest as completed
     final updatedQuests = List<Quest>.from(state.quests);
@@ -4341,7 +4366,7 @@ class UserNotifier extends StateNotifier<UserStats> {
     );
 
     for (final sid in removedSessionIds) {
-      unawaited(NotificationService.instance.cancelPausedMissionReminder(sid));
+      _safeUnawaited(() => NotificationService.instance.cancelPausedMissionReminder(sid));
     }
 
     // Complete quest + grant rewards.
@@ -4545,13 +4570,13 @@ class UserNotifier extends StateNotifier<UserStats> {
     state = state.copyWith(distractionControls: settings);
     _saveUserStats();
 
-    unawaited(FocusShieldService.instance.applyConfig(settings));
+    _safeUnawaited(() => FocusShieldService.instance.applyConfig(settings));
     final session = _currentNonAbandonedOpenSession();
     final running =
         session != null &&
         session.status == 'running' &&
         state.focus.activeSessionId != null;
-    unawaited(FocusShieldService.instance.setFocusActive(running));
+    _safeUnawaited(() => FocusShieldService.instance.setFocusActive(running));
   }
 
   void updateUiSettings(UiSettings settings) {
@@ -4730,17 +4755,13 @@ class UserNotifier extends StateNotifier<UserStats> {
     );
 
     // Resuming (or starting) should cancel any paused reminder for this session.
-    unawaited(
-      NotificationService.instance.cancelPausedMissionReminder(newActiveId),
-    );
+    _safeUnawaited(() => NotificationService.instance.cancelPausedMissionReminder(newActiveId));
     // Live-session updates sync via active_session.json; avoid bulk Drive rewrites.
     _saveUserStats(markDirtyForSync: false);
     _scheduleActiveSessionSyncUpdate();
 
-    unawaited(
-      FocusShieldService.instance.applyConfig(state.distractionControls),
-    );
-    unawaited(FocusShieldService.instance.setFocusActive(true));
+    _safeUnawaited(() => FocusShieldService.instance.applyConfig(state.distractionControls));
+    _safeUnawaited(() => FocusShieldService.instance.setFocusActive(true));
     return true;
   }
 
@@ -4818,10 +4839,8 @@ class UserNotifier extends StateNotifier<UserStats> {
     _saveUserStats(markDirtyForSync: false);
     _scheduleActiveSessionSyncUpdate();
 
-    unawaited(
-      FocusShieldService.instance.applyConfig(state.distractionControls),
-    );
-    unawaited(FocusShieldService.instance.setFocusActive(true));
+    _safeUnawaited(() => FocusShieldService.instance.applyConfig(state.distractionControls));
+    _safeUnawaited(() => FocusShieldService.instance.setFocusActive(true));
     return true;
   }
 
@@ -4838,7 +4857,7 @@ class UserNotifier extends StateNotifier<UserStats> {
     _saveUserStats();
 
     if (!prevEnabled && settings.notifications.enabled) {
-      unawaited(NotificationService.instance.requestPermissions());
+      _safeUnawaited(() => NotificationService.instance.requestPermissions());
     }
     _resyncAllNotifications();
   }
@@ -4913,7 +4932,7 @@ class UserNotifier extends StateNotifier<UserStats> {
     _saveUserStats(markDirtyForSync: false);
     _scheduleActiveSessionSyncUpdate();
 
-    unawaited(FocusShieldService.instance.setFocusActive(false));
+    _safeUnawaited(() => FocusShieldService.instance.setFocusActive(false));
   }
 
   void abandonMission(String sessionId) {
@@ -4965,9 +4984,7 @@ class UserNotifier extends StateNotifier<UserStats> {
     );
 
     // Mission is no longer paused/runnable; clear any paused reminder.
-    unawaited(
-      NotificationService.instance.cancelPausedMissionReminder(sessionId),
-    );
+    _safeUnawaited(() => NotificationService.instance.cancelPausedMissionReminder(sessionId));
 
     _logFocusEvent(
       type: 'mission_abandon',
@@ -4980,7 +4997,7 @@ class UserNotifier extends StateNotifier<UserStats> {
     _scheduleActiveSessionSyncUpdate();
 
     if (newActiveId == null) {
-      unawaited(FocusShieldService.instance.setFocusActive(false));
+      _safeUnawaited(() => FocusShieldService.instance.setFocusActive(false));
     }
   }
 
@@ -5044,13 +5061,9 @@ class UserNotifier extends StateNotifier<UserStats> {
       final now = DateTime.now().millisecondsSinceEpoch;
 
       // Session is being closed: clear any notifications linked to it.
-      unawaited(
-        NotificationService.instance.cancelPausedMissionReminder(session.id),
-      );
+      _safeUnawaited(() => NotificationService.instance.cancelPausedMissionReminder(session.id));
       if (!session.questId.startsWith('custom-')) {
-        unawaited(
-          NotificationService.instance.cancelDueDateReminder(session.questId),
-        );
+        _safeUnawaited(() => NotificationService.instance.cancelDueDateReminder(session.questId));
       }
 
       // Close segment if running
@@ -5212,7 +5225,7 @@ class UserNotifier extends StateNotifier<UserStats> {
     _saveUserStats();
     _scheduleActiveSessionSyncUpdate();
 
-    unawaited(FocusShieldService.instance.setFocusActive(false));
+    _safeUnawaited(() => FocusShieldService.instance.setFocusActive(false));
 
     return completedLog;
   }

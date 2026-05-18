@@ -6,6 +6,7 @@ import '../features/quests/mission_analytics_screen.dart';
 import '../features/focus/focus_screen.dart';
 import '../features/analytics/analytics_screen.dart';
 import '../features/settings/settings_screen.dart';
+import '../features/settings/customize_screen.dart';
 import '../features/settings/profile_screen.dart';
 import '../features/settings/instructions_screen.dart';
 import '../features/settings/cloud_sync_screen.dart';
@@ -15,6 +16,7 @@ import '../features/settings/display_settings_screen.dart';
 import '../features/settings/distraction_controls_screen.dart';
 import '../features/settings/app_data_screen.dart';
 import '../features/settings/diary_privacy_screen.dart';
+import '../features/settings/font_picker_screen.dart';
 import '../features/skills/skills_screen.dart';
 import '../features/calendar/calendar_screen.dart';
 import '../features/habits/habits_screen.dart';
@@ -111,7 +113,7 @@ final router = GoRouter(
             final missionId = state.uri.queryParameters['missionId'];
             final heading = state.uri.queryParameters['heading'];
             final autoStart = state.uri.queryParameters['autostart'];
-            final extraId = state.extra as String?;
+            final extraId = state.extra is String ? state.extra as String : null;
             return _fadeSlidePage(
               state,
               FocusScreen(
@@ -168,6 +170,10 @@ final router = GoRouter(
           pageBuilder: (context, state) => _fadeSlidePage(state, const SettingsScreen()),
         ),
         GoRoute(
+          path: '/settings/customize',
+          pageBuilder: (context, state) => _fadeSlidePage(state, const CustomizeScreen()),
+        ),
+        GoRoute(
           path: '/settings/profile',
           pageBuilder: (context, state) => _fadeSlidePage(state, const ProfileScreen()),
         ),
@@ -198,6 +204,10 @@ final router = GoRouter(
         GoRoute(
           path: '/settings/app-data',
           pageBuilder: (context, state) => _fadeSlidePage(state, const AppDataScreen()),
+        ),
+        GoRoute(
+          path: '/settings/fonts',
+          pageBuilder: (context, state) => _fadeSlidePage(state, const FontPickerScreen()),
         ),
         GoRoute(
           path: '/settings/diary-privacy',

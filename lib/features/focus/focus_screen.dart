@@ -87,6 +87,7 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
 
     // Auto-select mission if provided or active
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       final userStats = ref.read(userProvider);
 
       final initialHeading = widget.initialCustomHeading?.trim();
@@ -105,6 +106,7 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
               .read(userProvider.notifier)
               .startFocus(customId, heading: initialHeading);
           if (ok) {
+            if (!mounted) return;
             _selectedMissionId = customId;
             setState(() {});
             return;
@@ -131,6 +133,7 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
         // Optional: default to first quest or empty
         // _selectedMissionId = userStats.quests.first.id;
       }
+      if (!mounted) return;
       setState(() {});
     });
   }
@@ -150,6 +153,7 @@ class _FocusScreenState extends ConsumerState<FocusScreen> {
           .read(userProvider.notifier)
           .startFocus(widget.initialMissionId!);
       if (!ok) return;
+      if (!mounted) return;
       final activeId = ref.read(userProvider).focus.activeSessionId;
       setState(() {
         _selectedMissionId = widget.initialMissionId!;

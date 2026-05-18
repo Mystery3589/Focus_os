@@ -11,6 +11,7 @@ import 'config/routes.dart';
 import 'shared/models/focus_session.dart';
 import 'shared/providers/level_up_provider.dart';
 import 'shared/providers/user_provider.dart';
+import 'shared/providers/feature_flags.dart';
 import 'shared/services/quick_actions_service.dart';
 import 'shared/services/runtime_env_service.dart';
 import 'shared/services/white_noise_service.dart';
@@ -186,6 +187,15 @@ class _MyAppState extends ConsumerState<MyApp> {
       ],
     );
 
+    // Apply user-selected font family if present; fall back to bundled Inter.
+    final effectiveFont = ui.fontFamily?.isNotEmpty == true ? ui.fontFamily : 'Inter';
+    if (effectiveFont != null && effectiveFont.isNotEmpty) {
+      theme = theme.copyWith(
+        textTheme: theme.textTheme.apply(fontFamily: effectiveFont),
+        primaryTextTheme: theme.primaryTextTheme.apply(fontFamily: effectiveFont),
+      );
+    }
+
     // High contrast mode: prefer stronger outlines and clearer component
     // boundaries, while keeping the overall cyber aesthetic.
     if (highContrast) {
@@ -242,7 +252,7 @@ class _MyAppState extends ConsumerState<MyApp> {
               ),
 
             // Level-up modal overlay
-            if (levelUpEvent != null)
+            if (levelUpEvent != null && ref.watch(enableLevelingProvider))
               LevelUpModal(
                 newLevel: levelUpEvent.newLevel,
                 aiAllocatedPoints: levelUpEvent.aiAllocatedPoints,

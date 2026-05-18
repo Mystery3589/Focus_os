@@ -1,6 +1,5 @@
 import 'dart:math';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_timezone/flutter_timezone.dart';
 import 'package:timezone/data/latest.dart' as tz;
@@ -71,12 +70,8 @@ class NotificationService {
 
       await _plugin.initialize(init);
       _initialized = true;
-    } catch (e) {
-      // Keep best-effort; don't crash.
-      if (kDebugMode) {
-        // ignore: avoid_print
-        print('Notification init failed: $e');
-      }
+    } catch (_) {
+      // Keep best-effort; don't crash. Swallow errors to avoid noisy test output.
     }
   }
 

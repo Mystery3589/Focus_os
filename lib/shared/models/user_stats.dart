@@ -303,6 +303,9 @@ class UiSettings {
   /// - sidebar: always sidebar on desktop/web (when wide enough)
   /// - bottom: always bottom navigation
   final String desktopNav;
+  /// Optional selected font family for the app theme. When null, the app
+  /// falls back to the bundled default (Inter).
+  final String? fontFamily;
 
   const UiSettings({
     required this.fullscreen,
@@ -313,6 +316,7 @@ class UiSettings {
     this.density = 'comfortable',
     this.noiseOverlay = false,
     this.desktopNav = 'auto',
+    this.fontFamily,
   });
 
   static const UiSettings defaults = UiSettings(
@@ -356,6 +360,7 @@ class UiSettings {
       density: _sanitizeDensity(json['density']),
       noiseOverlay: json['noiseOverlay'] ?? false,
       desktopNav: _sanitizeDesktopNav(json['desktopNav']),
+      fontFamily: (json['fontFamily'] as String?)?.trim(),
     );
   }
 
@@ -369,6 +374,7 @@ class UiSettings {
       'density': density,
       'noiseOverlay': noiseOverlay,
       'desktopNav': desktopNav,
+      'fontFamily': fontFamily,
     };
   }
 
@@ -381,6 +387,7 @@ class UiSettings {
     String? density,
     bool? noiseOverlay,
     String? desktopNav,
+    String? fontFamily,
   }) {
     return UiSettings(
       fullscreen: fullscreen ?? this.fullscreen,
@@ -391,6 +398,7 @@ class UiSettings {
       density: density ?? this.density,
       noiseOverlay: noiseOverlay ?? this.noiseOverlay,
       desktopNav: desktopNav ?? this.desktopNav,
+      fontFamily: fontFamily ?? this.fontFamily,
     );
   }
 }

@@ -56,6 +56,7 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
     });
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       unawaited(ref.read(userProvider.notifier).syncFromDriveIfRemoteNewer());
     });
   }

@@ -730,6 +730,16 @@ class DriveSyncService {
     _uploadDebounce = null;
     _uploadRetry?.cancel();
     _uploadRetry = null;
+    // If an upload is already in-flight, wait a short while for it to complete
+    // before attempting another upload. This makes `flush` more reliable when
+    // called during app backgrounding/closing.
+    final timeout = Duration(seconds: 8);
+    final waitSlice = Duration(milliseconds: 100);
+    final sw = Stopwatch()..start();
+    while (_autoUploadInFlight && sw.elapsed < timeout) {
+      await Future.delayed(waitSlice);
+    }
+
     await _attemptPendingAutoUpload();
   }
 
@@ -780,8 +790,11 @@ class DriveSyncService {
 
       // Schedule a retry with backoff so Drive-primary stays "eventually consistent".
       final delay = _retryDelayForFailCount(_autoUploadFailCount);
-      _uploadRetry?.cancel();
-      _uploadRetry = Timer(delay, () {
+      // If a retry is already scheduled, keep the existing one to avoid
+      // re-entrancy or rapid rescheduling. The in-flight guard at the top of
+      // this method already prevents concurrent uploads.
+      _uploadRetry ??= Timer(delay, () {
+        _uploadRetry = null;
         unawaited(_attemptPendingAutoUpload());
       });
     } finally {

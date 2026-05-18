@@ -244,6 +244,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: 'Device & display',
         options: [
           _SettingsOption(
+            title: 'Customize',
+            subtitle: 'Apply templates for your preferred setup',
+            icon: LucideIcons.layoutTemplate,
+            onTap: () => context.push('/settings/customize'),
+            keywords: const ['custom', 'customize', 'template', 'templates', 'preset', 'personalize', 'preferences'],
+          ),
+          _SettingsOption(
             title: 'Display',
             subtitle: 'Fullscreen mode and UI',
             icon: LucideIcons.monitor,

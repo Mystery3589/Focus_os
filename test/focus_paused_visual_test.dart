@@ -69,4 +69,23 @@ void main() {
     expect(find.byKey(const ValueKey('focusAmbientBackground-paused')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('FocusScreen startup callback is safe after dispose', (WidgetTester tester) async {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(
+          home: FocusScreen(),
+        ),
+      ),
+    );
+
+    await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(tester.takeException(), isNull);
+  });
 }

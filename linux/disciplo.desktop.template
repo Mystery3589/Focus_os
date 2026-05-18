@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Disciplo
+Comment=Disciplo focus and productivity
+Exec=%EXECUTABLE_PATH%
+Icon=%ICON_PATH%
+Terminal=false
+Type=Application
+Categories=Utility;Productivity;
+StartupWMClass=Disciplo
